@@ -2,11 +2,16 @@
   <img src="./assets/workbench.svg" width="100%" alt="一张画着树莓派小电脑和连接线的手绘风工作台插画" />
 </div>
 
-# 嗨，我是 zwuyang9
+# 嗨，我是 Zhang Wuyang 👋
 
-喜欢把看起来很复杂的东西拆开，整理成可以一步步跑通的路线。
+📍 Moscow · 🎓 Moscow State University, Space Research Institute
 
-最近在折腾 **树莓派、离线 AI 和本地化部署**。这里会慢慢放一些真正用过、值得留下来的代码和笔记。
+我是一名人工智能学习者，喜欢把复杂的问题拆成可以一步步复现的实践。目前专注于
+**人工智能、树莓派、离线 AI 和本地化部署**，并持续整理真正运行过、值得留下来的代码与中文笔记。
+
+I am an AI learner based in Moscow, studying at the Space Research Institute of Moscow State University.
+I enjoy turning complex ideas into practical, reproducible projects, with a current focus on
+**artificial intelligence, Raspberry Pi, offline AI, and local deployment**.
 
 ## 现在在做
 
