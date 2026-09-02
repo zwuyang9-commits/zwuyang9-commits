@@ -30,7 +30,9 @@ I enjoy turning complex ideas into practical, reproducible projects, with a curr
 审计查询和持久化动作队列。代码把真实硬件适配和模拟逻辑分开；没有真机验证的部分会明确标注，
 不会把模拟测试写成硬件实测。
 
-当前稳定版本是 [`v0.4.0`](https://github.com/zwuyang9-commits/raspberry-pi-mastery-cn/releases/tag/v0.4.0)。
+最新正式发布版是 [`v0.4.0`](https://github.com/zwuyang9-commits/raspberry-pi-mastery-cn/releases/tag/v0.4.0)；
+`main` 分支正在开发 `0.5.0`，已经加入跨进程文件锁、动作租约、指数退避、取消与终态归档，
+并继续收紧规则、审计和备份输入的边界校验。主页上的版本徽章始终指向最新正式发布版。
 
 **快速入口：**
 
@@ -48,8 +50,8 @@ I enjoy turning complex ideas into practical, reproducible projects, with a curr
 
 ## 项目状态
 
-- 自动测试和静态检查由 GitHub Actions 持续运行。
-- CodeQL 对提交代码执行安全分析。
+- 自动测试、分支覆盖率、构建产物和安装冒烟由 GitHub Actions 持续验证。
+- CodeQL 对提交代码执行安全分析，依赖更新由 Dependabot 跟踪。
 - 局域网 API 默认仅允许本机写入；开放给其他设备前必须配置令牌。
 - 硬件相关功能保留模拟入口，方便在普通电脑上复现和回归测试。
 - 发布版本、部署说明和安全边界均在仓库内留有可追踪记录。
