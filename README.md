@@ -1,18 +1,18 @@
-<div align="center">
-  <img src="./assets/workbench.svg" width="100%" alt="一张画着树莓派小电脑和连接线的手绘风工作台插画" />
-</div>
+<h1 align="center">Zhang Wuyang</h1>
+<p align="center"><strong>莫斯科国立大学空间系学生</strong><br>
+Faculty of Space Research · Lomonosov Moscow State University</p>
 
-# 嗨，我是 Zhang Wuyang 👋
+<p align="center">Robotics &nbsp;·&nbsp; Artificial Intelligence &nbsp;·&nbsp; Raspberry Pi</p>
 
-**莫斯科国立大学空间系学生** · 俄罗斯莫斯科
+---
 
-Student at the Faculty of Space Research, Lomonosov Moscow State University
+## 我在做什么
 
-我在莫大学习，平时也做人工智能和树莓派本地自动化实验。我关心的是设备断网后还能做什么、运行状态怎么看，以及别人能不能按文档复现。
+| 机器人 · Robotics | 人工智能 · AI | 树莓派 · Raspberry Pi |
+| :--- | :--- | :--- |
+| 用 ROS 2 和仿真环境学习机器人系统。 | 学习图像处理与计算机视觉，探索离线推理。 | 在树莓派上做传感采集、本地自动化和边缘部署。 |
 
-My projects explore local automation, offline computer vision, and reproducible deployment on Raspberry Pi.
-
-## 正在做的项目
+## 公开项目
 
 ### [Raspberry Pi 本地自动化笔记](https://github.com/zwuyang9-commits/raspberry-pi-mastery-cn)
 
@@ -31,6 +31,9 @@ My projects explore local automation, offline computer vision, and reproducible 
 
 在项目记录的一次树莓派 5 软件回归中，266 项测试通过。USB 摄像头已跑通离线视觉链路，GPIO 和温湿度传感器仍使用模拟或替身测试。
 
+
+<p align="center"><img src="./assets/workbench.svg" width="720" alt="树莓派工作台插画" /></p>
+
 ## 常用工具
 
-`Python` · `FastAPI` · `pytest` · `Ruff` · `GitHub Actions` · `Linux` · `Raspberry Pi`
+`ROS 2` · `Python` · `FastAPI` · `pytest` · `Ruff` · `GitHub Actions` · `Linux` · `Raspberry Pi`
