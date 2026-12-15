@@ -14,6 +14,12 @@ Faculty of Space Research · Lomonosov Moscow State University</p>
 
 ## 公开项目
 
+### [Orbit Inspector · 室内环境巡检平台](./projects/orbit-inspector)
+
+一个串联 **机器人、AI 和树莓派** 的巡检演示。机器人绕过障碍访问四个站点，采集温湿度并用基线模型标出异常。网页看板实时显示巡检路线、当前位置和站点读数。
+
+[运行指南](./projects/orbit-inspector/README.md) · [巡检与异常检测代码](./projects/orbit-inspector/mission.py)
+
 ### [Raspberry Pi 本地自动化笔记](https://github.com/zwuyang9-commits/raspberry-pi-mastery-cn)
 
 一套中文树莓派实践项目。从 GPIO 和环境采集出发，逐步搭建局域网 API、离线视觉和自动化规则，再加入运行状态监控、审计和备份。多数模块可以先用模拟模式在电脑上运行。
