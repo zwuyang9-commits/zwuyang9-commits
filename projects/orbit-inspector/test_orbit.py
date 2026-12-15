@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
@@ -115,6 +116,25 @@ class OrbitTest(unittest.TestCase):
         mission.step()
         self.assertEqual(mission.snapshot()["index"], 1)
         self.assertEqual(len(mission.snapshot()["events"]), 5)
+
+    def test_concurrent_single_steps_write_one_record_per_arrival(self):
+        layout = Layout.from_config({
+            "grid": ["..", ".."],
+            "stations": [{"name": "A", "position": [0, 0]},
+                         {"name": "B", "position": [1, 0]}],
+        })
+        source = Simulation()
+        mission = Mission(source, "simulation",
+                          Baseline.fit([source.read() for _ in range(20)]),
+                          self.csv, layout, paused=True)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            outcomes = list(pool.map(lambda _: mission.step(single=True), range(41)))
+        self.assertTrue(all(outcomes))
+        state = mission.snapshot()
+        self.assertEqual(state["completed_patrols"], 20)
+        self.assertEqual([row["station"] for row in History(self.csv).recent],
+                         ["A", "B"] * 20 + ["A"])
+        self.assertEqual(mission.report()["samples"], 41)
 
     def test_history_recovers_numeric_types_after_interrupted_row(self):
         event = dict(zip(FIELDS, ("2026-01-01T00:00:00+00:00", "入口", 22.0,
