@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Inspector · 室内环境巡检</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui,sans-serif; background:#0b1417; color:#e7f2ef; }
+body { margin:0 auto; max-width:1100px; padding:48px 24px; }
+header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin-bottom:28px; }
+h1 { margin:0; font-size:clamp(2rem,6vw,4rem); letter-spacing:-.06em; }
+h2 { font-size:1.15rem; margin:0 0 16px; }
+p { color:#aac3be; }
+main { display:grid; grid-template-columns:1.2fr 1fr; gap:18px; }
+section { border:1px solid #284149; background:#122126; border-radius:18px; padding:20px; min-width:0; }
+#mode { padding:8px 12px; border:1px solid #45655e; border-radius:20px; color:#99e3ca; }
+#map { display:grid; grid-template-columns:repeat(10,1fr); gap:5px; }
+.cell { aspect-ratio:1; display:grid; place-items:center; border-radius:5px; background:#1b3036; font-size:clamp(.6rem,1.8vw,.9rem); }
+.wall { background:#394b56; } .route { background:#23504c; }
+.station { outline:1px solid #83a29a; outline-offset:-1px; }
+.robot { background:#93efcb; color:#0a2b27; font-weight:bold; }
+#events { max-height:430px; overflow:auto; } .event { padding:10px 0; border-top:1px solid #32474b; line-height:1.65; }
+.event small { color:#aac3be; display:block; } .warning { color:#ffb685; }
+@media(max-width:700px) { main { grid-template-columns:1fr; } body { padding:24px 14px; } }
+</style>
+<header><div><h1>Orbit Inspector</h1><p>室内环境巡检</p></div><span id="mode">连接中</span></header>
+<main>
+<section><h2>巡检地图</h2><div id="map" role="img" aria-label="巡检地图"></div><p id="position"></p><p>亮绿为机器人 · 深绿为路线 · 灰色为障碍</p></section>
+<section><h2>站点读数</h2><p id="status" role="status"></p><div id="events"></div></section>
+</main>
+<script>
+const map = document.querySelector('#map');
+const events = document.querySelector('#events');
+const status = document.querySelector('#status');
+const text = (selector, value) => document.querySelector(selector).textContent = value;
+let lastEvents = '';
+function render(data) {
+  text('#mode', data.mode === 'simulation' ? '全模拟' : '真实传感器 · 模拟移动');
+  const current = data.path[data.index];
+  text('#position', current ? '当前位置 (' + current.join(', ') + ')' : '等待出发');
+  const route = new Set(data.path.map(String));
+  const stations = new Map(Object.entries(data.stations).map(([name, point]) => [String(point), name]));
+  const cells = data.grid.flatMap((row, y) => Array.from(row, (value, x) => {
+    const cell = document.createElement('span');
+    const key = String([x, y]);
+    cell.className = 'cell';
+    if (value === '#') cell.classList.add('wall');
+    else if (route.has(key)) cell.classList.add('route');
+    if (stations.has(key)) {
+      cell.classList.add('station');
+      cell.title = stations.get(key);
+      cell.textContent = stations.get(key)[0];
+    }
+    if (current && String(current) === key) {
+      cell.classList.add('robot');
+      cell.textContent = '●';
+    }
+    return cell;
+  }));
+  map.replaceChildren(...cells);
+  status.textContent = data.error || (data.events.length ? '' : '等待首个站点读数');
+  const signature = JSON.stringify(data.events);
+  if (signature === lastEvents) return;
+  lastEvents = signature;
+  events.replaceChildren(...data.events.slice().reverse().map(event => {
+    const row = document.createElement('div');
+    row.className = event.anomaly ? 'event warning' : 'event';
+    row.textContent = event.station + ' · ' + (event.anomaly ? '异常' : '正常');
+    const detail = document.createElement('small');
+    detail.textContent = event.temperature + ' °C  /  ' + event.humidity + '% RH  /  异常分数 ' + event.score;
+    row.append(detail);
+    return row;
+  }));
+}
+async function refresh() {
+  try {
+    const response = await fetch('/api/mission');
+    if (!response.ok) throw new Error();
+    render(await response.json());
+  } catch {
+    status.textContent = '连接中断，正在重试。';
+  } finally {
+    setTimeout(refresh, 450);
+  }
+}
+refresh();
+</script>
+</html>
