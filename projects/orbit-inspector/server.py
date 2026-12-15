@@ -2,6 +2,7 @@
 import argparse
 import json
 import random
+import sys
 import threading
 import uuid
 import time
@@ -11,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from archive import Archive
 from history import History, csv_snapshot
 from incidents import Incidents
 from mission import Baseline, DEFAULT_LAYOUT, Layout, plan
@@ -52,7 +54,8 @@ class Mission:
         self.baseline = baseline
         self.threshold = threshold
         self.history = History(log)
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.archive = Archive(log.with_suffix(log.suffix + ".missions"))
         self.paused = paused
         self.reset(layout, *plan(layout))
 
@@ -125,8 +128,16 @@ class Mission:
         with self.lock:
             if not self.paused:
                 return False
+            self.save_report()
             self.reset(layout, path, arrivals)
             return True
+
+    def save_report(self, include_empty=False):
+        with self.lock:
+            report = self.report()
+            if include_empty or report["samples"]:
+                self.archive.save(report)
+            return report["session"]
 
     def layout_config(self):
         with self.lock:
@@ -222,6 +233,24 @@ def main():
                 self.respond(render_report(mission.report()).encode(), "text/html; charset=utf-8",
                              download="orbit-inspector-report.html")
                 return
+            elif path == "/api/archive":
+                self.respond_json(mission.archive.list())
+                return
+            elif path.startswith("/archive/"):
+                session, _, extension = path.removeprefix("/archive/").partition(".")
+                try:
+                    report = mission.archive.read(session)
+                    if extension == "json":
+                        self.respond_json(report, download=f"orbit-{session}.json")
+                        return
+                    if extension == "html":
+                        self.respond(render_report(report).encode(), "text/html; charset=utf-8",
+                                     download=f"orbit-{session}.html")
+                        return
+                except (OSError, ValueError, TypeError, KeyError):
+                    pass
+                self.send_error(404)
+                return
             elif path == "/api/report":
                 self.respond_json(mission.report(), download="orbit-inspector-report.json")
                 return
@@ -232,12 +261,18 @@ def main():
 
         def do_POST(self):
             if self.path not in ("/api/pause", "/api/resume", "/api/step", "/api/layout",
-                                 "/api/acknowledge", "/api/injection"):
+                                 "/api/acknowledge", "/api/injection", "/api/archive"):
                 self.send_error(404)
                 return
             # The dashboard sends a custom header that browser forms cannot set.
             if self.headers.get("X-Orbit-Control") != "dashboard":
                 self.send_error(403)
+                return
+            if self.path == "/api/archive":
+                try:
+                    self.respond_json({"session": mission.save_report(include_empty=True)})
+                except OSError:
+                    self.respond_json({"error": "Unable to save the report"}, status=500)
                 return
             if self.path in ("/api/layout", "/api/acknowledge", "/api/injection"):
                 self.handle_json_action()
@@ -277,6 +312,9 @@ def main():
                 if not changed:
                     self.respond_json({"error": conflict}, status=409)
                     return
+            except OSError:
+                self.respond_json({"error": "Unable to archive the current mission"}, status=500)
+                return
             except ValueError as error:
                 self.respond_json({"error": str(error)}, status=400)
                 return
@@ -314,6 +352,10 @@ def main():
         finally:
             stopped.set()
             worker.join()
+            try:
+                mission.save_report()
+            except OSError as error:
+                print(f"Unable to archive mission: {error}", file=sys.stderr)
 
 
 if __name__ == "__main__":

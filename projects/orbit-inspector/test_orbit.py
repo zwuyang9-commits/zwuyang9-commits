@@ -242,6 +242,34 @@ class OrbitTest(unittest.TestCase):
         self.assertNotIn("<b>station</b>", page)
         self.assertIn("没有异常事件", page)
 
+    def test_archive_survives_restart_and_replaces_saved_snapshot(self):
+        source = Simulation()
+        baseline = Baseline.fit([source.read() for _ in range(20)])
+        first = Mission(source, "simulation", baseline, self.csv, paused=True)
+        first.step(single=True)
+        session = first.save_report()
+        self.assertEqual(first.archive.read(session)["samples"], 1)
+        for _ in first.path[1:]:
+            first.step(single=True)
+        first.load_layout(first.layout)
+        restarted = Mission(source, "simulation", baseline, self.csv)
+        self.assertEqual(len(restarted.archive.list()), 1)
+        self.assertEqual(restarted.archive.list()[0]["completed_patrols"], 1)
+        with self.assertRaises(ValueError):
+            restarted.archive.read("../other")
+
+    def test_archive_failure_does_not_reset_current_mission(self):
+        source = Simulation()
+        baseline = Baseline.fit([source.read() for _ in range(20)])
+        mission = Mission(source, "simulation", baseline, self.csv, paused=True)
+        mission.step(single=True)
+        session = mission.session_id
+        mission.archive.directory.write_text("can't use a regular file as a directory")
+        with self.assertRaises(OSError):
+            mission.load_layout(mission.layout)
+        self.assertEqual(mission.session_id, session)
+        self.assertEqual(mission.report()["samples"], 1)
+
     def test_http_dashboard_and_controls(self):
         script = Path(__file__).with_name("server.py")
         with subprocess.Popen(
@@ -313,6 +341,10 @@ class OrbitTest(unittest.TestCase):
                     report = json.load(response)
                 self.assertEqual((report["samples"], report["alerts"]), (2, 1))
                 self.assertEqual(report["layout"], config)
+                self.assertEqual(json_response("/api/archive", "POST")["session"], state["session"])
+                self.assertIn(state["session"], [item["session"] for item in json_response("/api/archive")])
+                archived = json_response("/archive/" + state["session"] + ".json")
+                self.assertEqual(archived["samples"], 2)
                 with urlopen(base + "/readings.csv", timeout=3) as response:
                     self.assertIn("orbit-inspector-readings.csv", response.headers["Content-Disposition"])
                     readings = response.read().decode("utf-8-sig")

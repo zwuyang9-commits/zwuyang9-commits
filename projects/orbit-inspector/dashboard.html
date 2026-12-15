@@ -23,7 +23,7 @@ button:disabled { opacity:.6; }
   padding:12px 0; border-top:1px solid #32474b; }
 .incident small { display:block; margin-top:4px; color:#aac3be; }
 .incident button { white-space:nowrap; }
-#trend-panel, #layout-panel { grid-column:1 / -1; }
+#trend-panel, #layout-panel, #archive-panel { grid-column:1 / -1; }
 summary { cursor:pointer; font-weight:700; font-size:1.15rem; }
 textarea { display:block; font: .9rem ui-monospace, monospace; box-sizing:border-box; width:100%;
   min-height:230px; padding:12px; color:#e7f2ef; background:#0b1417; border:1px solid #426269;
@@ -96,6 +96,16 @@ section { border:1px solid #284149; background:#122126; border-radius:18px; padd
 <button id="layout-apply" type="button" disabled>应用地图</button>
 </div>
 <p id="layout-message" role="status"></p>
+</details>
+</section>
+<section id="archive-panel">
+<details id="archive-details"><summary>任务档案</summary>
+<div class="toolbar">
+<button id="save-archive" type="button">保存当前报告</button>
+<button id="refresh-archive" type="button">刷新档案</button>
+</div>
+<p id="archive-status" role="status"></p>
+<div id="archive-list"></div>
 </details>
 </section>
 </main>
@@ -484,6 +494,67 @@ applyLayout.addEventListener('click', async () => {
     return;
   }
   await control('layout', config, layoutMessage, '新地图已应用。可以前进一步或继续巡检。');
+});
+const archiveDetails = document.querySelector('#archive-details');
+const archiveStatus = document.querySelector('#archive-status');
+const archiveList = document.querySelector('#archive-list');
+const saveArchive = document.querySelector('#save-archive');
+
+async function loadArchive() {
+  const response = await fetch('/api/archive');
+  if (!response.ok) throw new Error();
+  const reports = await response.json();
+  archiveList.replaceChildren(...reports.map(report => {
+    const row = document.createElement('div');
+    row.className = 'incident';
+    const description = document.createElement('div');
+    const date = new Date(report.started_at).toLocaleString();
+    const mode = report.mode === 'simulation' ? '全模拟' : 'BME280 采集';
+    description.textContent = date + ' · ' + mode;
+    const details = document.createElement('small');
+    details.textContent = report.completed_patrols + ' 轮 · ' + report.samples +
+      ' 条读数 · ' + report.alerts + ' 条异常';
+    description.append(details);
+    const links = document.createElement('div');
+    for (const [extension, label] of [['html', 'HTML'], ['json', 'JSON']]) {
+      const link = document.createElement('a');
+      link.className = 'download';
+      link.href = '/archive/' + encodeURIComponent(report.session) + '.' + extension;
+      link.textContent = label;
+      links.append(link, ' ');
+    }
+    row.append(description, links);
+    return row;
+  }));
+  if (!reports.length) archiveList.textContent = '暂无任务档案。';
+}
+
+async function refreshArchive() {
+  try {
+    await loadArchive();
+    archiveStatus.textContent = '';
+  } catch {
+    archiveStatus.textContent = '无法读取任务档案。';
+  }
+}
+archiveDetails.addEventListener('toggle', () => {
+  if (archiveDetails.open) refreshArchive();
+});
+document.querySelector('#refresh-archive').addEventListener('click', refreshArchive);
+saveArchive.addEventListener('click', async () => {
+  saveArchive.disabled = true;
+  try {
+    const response = await fetch('/api/archive', {
+      method: 'POST', headers: {'X-Orbit-Control': 'dashboard'}
+    });
+    if (!response.ok) throw new Error();
+    await loadArchive();
+    archiveStatus.textContent = '当前报告已存档。';
+  } catch {
+    archiveStatus.textContent = '无法保存或刷新档案。';
+  } finally {
+    saveArchive.disabled = false;
+  }
 });
 async function refresh() {
   const startedAt = revision;
