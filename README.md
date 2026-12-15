@@ -4,11 +4,13 @@
 
 # 嗨，我是 Zhang Wuyang 👋
 
-Moscow · Moscow State University, Space Research Institute
+**莫斯科国立大学空间系学生** · 俄罗斯莫斯科
 
-我在学习人工智能，也用树莓派做本地自动化实验。我关心的是设备断网后还能做什么、运行状态怎么看，以及别人能不能按文档复现。
+Student at the Faculty of Space Research, Lomonosov Moscow State University
 
-I’m an AI learner based in Moscow. I build Raspberry Pi projects focused on local automation, offline computer vision, and reproducible deployment.
+我在莫大学习，平时也做人工智能和树莓派本地自动化实验。我关心的是设备断网后还能做什么、运行状态怎么看，以及别人能不能按文档复现。
+
+My projects explore local automation, offline computer vision, and reproducible deployment on Raspberry Pi.
 
 ## 正在做的项目
 
