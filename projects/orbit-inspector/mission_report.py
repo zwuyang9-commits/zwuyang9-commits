@@ -1,0 +1,59 @@
+"""Render a self-contained, printable mission report."""
+from html import escape
+
+
+def render_report(report):
+    rows = []
+    for name, metrics in report["stations"].items():
+        peak = metrics["max_score"]
+        rows.append(
+            f'<tr><th scope="row">{escape(name)}</th><td>{metrics["samples"]}</td>'
+            f'<td>{metrics["alerts"]}</td><td>{peak if peak is not None else "—"}</td></tr>'
+        )
+    incidents = report["incidents"]
+    incident_rows = []
+    for item in incidents["active"] + incidents["recently_resolved"]:
+        if item["resolved_at"]:
+            status = "已恢复"
+        else:
+            status = "已确认" if item["acknowledged"] else "待确认"
+        incident_rows.append(
+            f'<tr><th scope="row">{escape(item["station"])}</th><td>{status}</td>'
+            f'<td>{item["observations"]}</td><td>{item["peak_score"]}</td>'
+            f'<td>{escape(item["opened_at"])}</td></tr>'
+        )
+    mode = "全模拟" if report["mode"] == "simulation" else "BME280 采集 · 模拟移动"
+    recent = "".join(incident_rows) or '<tr><td colspan="5">没有异常事件。</td></tr>'
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbit Inspector · 巡检报告</title>
+<style>
+body {{ max-width:860px; padding:24px; margin:24px auto; font:16px/1.5 system-ui,sans-serif; color:#152e33; }}
+h1 {{ font-size:clamp(2rem,4vw,3rem); margin:0; }}
+p {{ margin:8px 0 16px; }}
+table {{ width:100%; border-collapse:collapse; }}
+th,td {{ text-align:left; padding:8px; border-bottom:1px solid #cbd9db; }}
+thead {{ background:#e9f2f1; }}
+.table-wrap {{ overflow:auto; }}
+@media print {{ body {{ margin:0; padding:0; }} }}
+</style>
+<body>
+<h1>室内环境巡检报告</h1>
+<p>Orbit Inspector · {mode}</p>
+<p>任务 {escape(report["session"])} · 开始时间 {escape(report["started_at"])}</p>
+<p>完成 <strong>{report["completed_patrols"]}</strong> 轮 · 采样 <strong>{report["samples"]}</strong> 次
+ · 异常读数 <strong>{report["alerts"]}</strong> 条 · 分数阈值 {report["threshold"]}</p>
+<h2>站点统计</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>站点</th><th>采样</th><th>异常读数</th><th>最高分</th></tr></thead>
+<tbody>{"".join(rows)}</tbody></table></div>
+<h2>异常事件</h2>
+<p>共 {incidents["total"]} 条事件 · 已恢复 {incidents["resolved"]} 条</p>
+<div class="table-wrap"><table>
+<thead><tr><th>站点</th><th>状态</th><th>异常采样</th><th>峰值</th><th>首次发现</th></tr></thead>
+<tbody>{recent}</tbody></table></div>
+</body>
+</html>
+"""

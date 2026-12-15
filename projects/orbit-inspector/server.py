@@ -1,25 +1,32 @@
 """Run a local inspection dashboard and record each station visit."""
 import argparse
-import csv
 import json
 import random
 import threading
+import uuid
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from mission import Baseline, MAP, STATIONS, patrol
+from history import History, csv_snapshot
+from incidents import Incidents
+from mission import Baseline, DEFAULT_LAYOUT, Layout, plan
+from mission_report import render_report
 
 PAGE = Path(__file__).with_name("dashboard.html")
 
 
 class Simulation:
-    def __init__(self):
+    def __init__(self, anomaly_station=DEFAULT_LAYOUT.anomaly_station):
+        self.anomaly_station = anomaly_station
+        self.anomaly_enabled = True
         self.random = random.Random(42)
 
     def read(self, station=None):
-        hot = station == "设备区"
+        hot = self.anomaly_enabled and station is not None and station == self.anomaly_station
         return (self.random.gauss(29 if hot else 22, 0.4),
                 self.random.gauss(63 if hot else 47, 1.5))
 
@@ -38,49 +45,128 @@ class BME280:
 
 
 class Mission:
-    def __init__(self, source, mode, baseline, log):
+    def __init__(self, source, mode, baseline, log, layout=DEFAULT_LAYOUT, paused=False,
+                 threshold=3.0):
         self.source = source
         self.mode = mode
         self.baseline = baseline
-        self.log = log
+        self.threshold = threshold
+        self.history = History(log)
         self.lock = threading.Lock()
-        self.path = patrol()
-        self.stations = {point: name for name, point in STATIONS.items()}
+        self.paused = paused
+        self.reset(layout, *plan(layout))
+
+    def reset(self, layout, path, arrivals):
+        self.layout = layout
+        self.path, self.arrivals = path, arrivals
+        if isinstance(self.source, Simulation):
+            self.source.anomaly_station = layout.anomaly_station
+            self.source.anomaly_enabled = True
+        self.session_id = uuid.uuid4().hex[:12]
+        self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.incidents = Incidents()
+        self.metrics = {station: {"samples": 0, "alerts": 0, "max_score": None}
+                        for station in layout.stations}
         self.index = -1
-        self.events = []
+        self.completed_patrols = 0
         self.error = None
 
-    def step(self):
+    def step(self, single=False):
         with self.lock:
-            self.index = (self.index + 1) % len(self.path)
-            position = self.path[self.index]
-            station = self.stations.get(position)
-            if station is None:
-                return
-            try:
-                temperature, humidity = self.source.read(station)
-                score = self.baseline.score(temperature, humidity)
-                event = {
-                    "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                    "station": station, "temperature": round(temperature, 2),
-                    "humidity": round(humidity, 2), "score": round(score, 2),
-                    "anomaly": score >= 3, "mode": self.mode,
-                }
-                with self.log.open("a+", newline="", encoding="utf-8") as file:
-                    writer = csv.DictWriter(file, fieldnames=list(event))
-                    if file.tell() == 0:
-                        writer.writeheader()
-                    writer.writerow(event)
-                self.events = (self.events + [event])[-20:]
-                self.error = None
-            except (OSError, RuntimeError) as error:
-                self.error = str(error)
+            if self.paused != single:
+                return False
+            self.index = 1 if self.index == len(self.path) - 1 else self.index + 1
+            if self.index == len(self.path) - 1:
+                self.completed_patrols += 1
+            station = self.arrivals.get(self.index)
+            if station is not None:
+                self.record(station)
+            return True
+
+    def record(self, station):
+        try:
+            temperature, humidity = self.source.read(station)
+            score = self.baseline.score(temperature, humidity)
+            event = {
+                "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "station": station, "temperature": round(temperature, 2),
+                "humidity": round(humidity, 2), "score": round(score, 2),
+                "anomaly": score >= self.threshold, "mode": self.mode,
+            }
+            self.history.append(event)
+            self.incidents.observe(event)
+            metrics = self.metrics[station]
+            metrics["max_score"] = max(metrics["max_score"] or 0, event["score"])
+            metrics["samples"] += 1
+            metrics["alerts"] += event["anomaly"]
+            self.error = None
+        except (OSError, RuntimeError, ValueError) as error:
+            self.error = str(error)
+
+    def recent_readings(self):
+        with self.lock:
+            return [event for event in self.history.recent if event["mode"] == self.mode]
+
+    def report(self):
+        with self.lock:
+            return dict(
+                session=self.session_id, started_at=self.started_at, mode=self.mode,
+                completed_patrols=self.completed_patrols,
+                samples=sum(metric["samples"] for metric in self.metrics.values()),
+                alerts=sum(metric["alerts"] for metric in self.metrics.values()),
+                incidents=self.incidents.snapshot(), baseline=asdict(self.baseline),
+                threshold=self.threshold,
+                layout=self.layout.as_config(),
+                stations={name: metric.copy() for name, metric in self.metrics.items()},
+            )
+
+    def load_layout(self, layout):
+        path, arrivals = plan(layout)
+        with self.lock:
+            if not self.paused:
+                return False
+            self.reset(layout, path, arrivals)
+            return True
+
+    def layout_config(self):
+        with self.lock:
+            return self.layout.as_config()
+
+    def acknowledge(self, session, incident_id):
+        with self.lock:
+            return session == self.session_id and self.incidents.acknowledge(incident_id)
+
+    def set_injection(self, enabled):
+        with self.lock:
+            if not isinstance(self.source, Simulation) or self.layout.anomaly_station is None:
+                return False
+            self.source.anomaly_enabled = enabled
+            return True
+
+    def set_paused(self, paused):
+        with self.lock:
+            self.paused = paused
 
     def snapshot(self):
         with self.lock:
-            return dict(mode=self.mode, grid=MAP, stations=STATIONS,
-                        path=self.path, index=self.index, events=self.events,
-                        error=self.error)
+            return dict(mode=self.mode, grid=self.layout.grid, stations=self.layout.stations,
+                        path=self.path, index=self.index, events=list(self.history.recent),
+                        error=self.error, paused=self.paused,
+                        visited=self.arrivals.get(self.index), session=self.session_id,
+                        next_station=self.next_station(), threshold=self.threshold,
+                        completed_patrols=self.completed_patrols, incidents=self.incidents.snapshot(),
+                        injection=self.injection_state())
+
+    def next_station(self):
+        for index, station in self.arrivals.items():
+            if index > self.index:
+                return station
+        return self.arrivals[next(index for index in self.arrivals if index > 0)]
+
+    def injection_state(self):
+        if not isinstance(self.source, Simulation) or self.layout.anomaly_station is None:
+            return None
+        return dict(station=self.layout.anomaly_station, enabled=self.source.anomaly_enabled)
 
 
 def main():
@@ -89,28 +175,124 @@ def main():
     parser.add_argument("--address", type=lambda value: int(value, 0), default=0x76)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--log", type=Path, default=Path("inspection.csv"))
+    parser.add_argument("--layout", type=Path, help="JSON map and ordered stations")
+    parser.add_argument("--start-paused", action="store_true")
+    parser.add_argument("--threshold", type=float, default=3.0, help="anomaly score threshold (0–50)")
+    parser.add_argument("--interval", type=float, default=0.6, help="seconds per simulation step")
     args = parser.parse_args()
-    source = Simulation() if args.mode == "simulation" else BME280(args.address)
+    if not 0 < args.threshold <= 50:
+        parser.error("--threshold must be greater than 0 and at most 50")
+    if not 0.1 <= args.interval <= 5:
+        parser.error("--interval must be between 0.1 and 5 seconds")
+    layout = DEFAULT_LAYOUT
+    if args.layout is not None:
+        try:
+            layout = Layout.from_config(json.loads(args.layout.read_text(encoding="utf-8")))
+            plan(layout)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+    source = Simulation(layout.anomaly_station) if args.mode == "simulation" else BME280(args.address)
     samples = []
     for _ in range(20):
         samples.append(source.read())
         if args.mode == "bme280":
             time.sleep(0.5)
-    mission = Mission(source, args.mode, Baseline.fit(samples), args.log)
+    try:
+        mission = Mission(source, args.mode, Baseline.fit(samples), args.log, layout,
+                          paused=args.start_paused, threshold=args.threshold)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path == "/":
+            path = urlsplit(self.path).path
+            if path == "/":
                 payload, kind = PAGE.read_bytes(), "text/html; charset=utf-8"
-            elif self.path == "/api/mission":
-                payload = json.dumps(mission.snapshot(), ensure_ascii=False).encode()
-                kind = "application/json; charset=utf-8"
+            elif path == "/api/mission":
+                self.respond_json(mission.snapshot())
+                return
+            elif path == "/api/layout":
+                self.respond_json(mission.layout_config())
+                return
+            elif path == "/readings.csv":
+                self.respond(csv_snapshot(mission.recent_readings()), "text/csv; charset=utf-8",
+                             download="orbit-inspector-readings.csv")
+                return
+            elif path == "/report.html":
+                self.respond(render_report(mission.report()).encode(), "text/html; charset=utf-8",
+                             download="orbit-inspector-report.html")
+                return
+            elif path == "/api/report":
+                self.respond_json(mission.report(), download="orbit-inspector-report.json")
+                return
             else:
                 self.send_error(404)
                 return
-            self.send_response(200)
+            self.respond(payload, kind)
+
+        def do_POST(self):
+            if self.path not in ("/api/pause", "/api/resume", "/api/step", "/api/layout",
+                                 "/api/acknowledge", "/api/injection"):
+                self.send_error(404)
+                return
+            # The dashboard sends a custom header that browser forms cannot set.
+            if self.headers.get("X-Orbit-Control") != "dashboard":
+                self.send_error(403)
+                return
+            if self.path in ("/api/layout", "/api/acknowledge", "/api/injection"):
+                self.handle_json_action()
+                return
+            if self.path == "/api/step":
+                if not mission.step(single=True):
+                    self.send_error(409, "Pause the patrol before stepping")
+                    return
+            else:
+                mission.set_paused(self.path == "/api/pause")
+            self.respond_json(mission.snapshot())
+
+        def handle_json_action(self):
+            if self.headers.get_content_type() != "application/json":
+                self.send_error(415)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 16384:
+                    raise ValueError("Request must be between 1 byte and 16 KiB")
+                config = json.loads(self.rfile.read(length).decode("utf-8"))
+                if not isinstance(config, dict):
+                    raise ValueError("Expected a JSON object")
+                if self.path == "/api/layout":
+                    changed = mission.load_layout(Layout.from_config(config))
+                    conflict = "Pause the patrol before applying a layout"
+                elif self.path == "/api/acknowledge":
+                    if not isinstance(config.get("session"), str) or type(config.get("id")) is not int:
+                        raise ValueError("Provide the mission session and incident ID")
+                    changed = mission.acknowledge(config["session"], config["id"])
+                    conflict = "This incident is no longer active"
+                else:
+                    if type(config.get("enabled")) is not bool:
+                        raise ValueError("Provide enabled as true or false")
+                    changed = mission.set_injection(config["enabled"])
+                    conflict = "No simulated injection station is configured"
+                if not changed:
+                    self.respond_json({"error": conflict}, status=409)
+                    return
+            except ValueError as error:
+                self.respond_json({"error": str(error)}, status=400)
+                return
+            self.respond_json(mission.snapshot())
+
+        def respond_json(self, value, download=None, status=200):
+            payload = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+            self.respond(payload, "application/json; charset=utf-8", download, status)
+
+        def respond(self, payload, kind, download=None, status=200):
+            self.send_response(status)
             self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(payload)))
             self.send_header("Cache-Control", "no-store")
+            if download:
+                self.send_header("Content-Disposition", f'attachment; filename="{download}"')
             self.end_headers()
             self.wfile.write(payload)
 
@@ -119,7 +301,7 @@ def main():
     def run_patrol():
         while not stopped.is_set():
             mission.step()
-            stopped.wait(0.6)
+            stopped.wait(args.interval)
 
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
         worker = threading.Thread(target=run_patrol)

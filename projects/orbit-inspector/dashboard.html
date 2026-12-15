@@ -11,32 +11,197 @@ h1 { margin:0; font-size:clamp(2rem,6vw,4rem); letter-spacing:-.06em; }
 h2 { font-size:1.15rem; margin:0 0 16px; }
 p { color:#aac3be; }
 main { display:grid; grid-template-columns:1.2fr 1fr; gap:18px; }
+button, select, input { font:inherit; }
+button, select, .download { background:#17343b; border:1px solid #426269; border-radius:8px; padding:8px 12px; color:#e7f2ef; }
+button { cursor:pointer; }
+.download { text-decoration:none; }
+button:disabled { opacity:.6; }
+.toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-bottom:16px; }
+.toolbar strong { color:#99e3ca; }
+#incident-panel { grid-column:1 / -1; }
+.incident { display:grid; grid-template-columns:1fr auto; align-items:center; gap:8px;
+  padding:12px 0; border-top:1px solid #32474b; }
+.incident small { display:block; margin-top:4px; color:#aac3be; }
+.incident button { white-space:nowrap; }
+#trend-panel, #layout-panel { grid-column:1 / -1; }
+summary { cursor:pointer; font-weight:700; font-size:1.15rem; }
+textarea { display:block; font: .9rem ui-monospace, monospace; box-sizing:border-box; width:100%;
+  min-height:230px; padding:12px; color:#e7f2ef; background:#0b1417; border:1px solid #426269;
+  border-radius:8px; resize:vertical; }
+#layout-message { min-height:1.3em; }
+#layout-grid { display:grid; grid-template-columns:repeat(var(--columns, 10),minmax(0,1fr));
+  gap:4px; max-width:620px; margin:0 0 16px; }
+#layout-grid button { width:100%; min-width:0; padding:0; border:0; }
+#layout-grid button:focus-visible { outline:2px solid #fff; outline-offset:0; }
+#layout-grid button.wall { background:#394b56; }
+#layout-grid button.station { background:#23504c; color:#e7f2ef; }
+#layout-grid button:hover { filter:brightness(1.3); }
+#layout-panel details details { margin:12px 0; }
+#layout-panel details details summary { font-size:1rem; }
+#layout-panel details details textarea { margin-top:8px; }
+#edit-grid-instructions { margin:8px 0; }
+#layout-panel .toolbar { margin:12px 0; }
+#trend { display:block; width:100%; height:240px; }
 section { border:1px solid #284149; background:#122126; border-radius:18px; padding:20px; min-width:0; }
 #mode { padding:8px 12px; border:1px solid #45655e; border-radius:20px; color:#99e3ca; }
-#map { display:grid; grid-template-columns:repeat(10,1fr); gap:5px; }
+#map { display:grid; grid-template-columns:repeat(var(--columns, 10),minmax(0,1fr)); gap:5px; }
 .cell { aspect-ratio:1; display:grid; place-items:center; border-radius:5px; background:#1b3036; font-size:clamp(.6rem,1.8vw,.9rem); }
 .wall { background:#394b56; } .route { background:#23504c; }
 .station { outline:1px solid #83a29a; outline-offset:-1px; }
-.robot { background:#93efcb; color:#0a2b27; font-weight:bold; }
+.robot { background:#93efcb; color:#0a2b27; font-weight:bold; outline:2px solid #fff; outline-offset:0; }
 #events { max-height:430px; overflow:auto; } .event { padding:10px 0; border-top:1px solid #32474b; line-height:1.65; }
 .event small { color:#aac3be; display:block; } .warning { color:#ffb685; }
 @media(max-width:700px) { main { grid-template-columns:1fr; } body { padding:24px 14px; } }
 </style>
 <header><div><h1>Orbit Inspector</h1><p>室内环境巡检</p></div><span id="mode">连接中</span></header>
 <main>
-<section><h2>巡检地图</h2><div id="map" role="img" aria-label="巡检地图"></div><p id="position"></p><p>亮绿为机器人 · 深绿为路线 · 灰色为障碍</p></section>
-<section><h2>站点读数</h2><p id="status" role="status"></p><div id="events"></div></section>
+<section><h2>巡检地图</h2><div class="toolbar">
+<button id="pause" type="button" disabled>暂停巡检</button>
+<button id="step" type="button" disabled>前进一步</button>
+<strong id="rounds">已完成 0 轮</strong>
+<a class="download" href="/report.html">下载报告</a>
+<a class="download" href="/api/report">JSON</a></div><div id="map" role="img" aria-label="巡检地图"></div><p id="position"></p><p id="progress"></p><p>亮绿为机器人 · 深绿为路线 · 灰色为障碍</p></section>
+<section><h2>站点读数</h2>
+<div class="toolbar">
+<label>站点 <select id="station"><option value="">全部</option></select></label>
+<label><input id="anomalies" type="checkbox"> 只看异常</label>
+<a class="download" href="/readings.csv">导出近期 CSV</a>
+</div>
+<p id="status" role="status"></p><div id="events"></div></section>
+<section id="incident-panel"><h2>异常事件</h2>
+<div class="toolbar"><strong id="incident-count">等待巡检数据</strong>
+<button id="injection" type="button" hidden></button></div>
+<div id="active-incidents"></div>
+<details id="resolved"><summary>近期已恢复</summary><div id="resolved-incidents"></div></details>
+</section>
+<section id="trend-panel"><h2>温湿度趋势</h2>
+<p id="trend-summary">等待读数</p><p id="threshold"></p>
+<canvas id="trend" role="img" aria-labelledby="trend-summary"></canvas></section>
+<section id="layout-panel">
+<details id="layout-details"><summary>编辑巡检地图</summary>
+<p id="edit-grid-instructions">点击格子切换障碍，或选择一个站点后点击通道移动它。暂停后可应用新地图。</p>
+<div class="toolbar">
+<label>编辑工具 <select id="edit-tool"><option value="">切换障碍</option></select></label>
+<label>异常注入站点 <select id="edit-anomaly"><option value="">无</option></select></label>
+</div>
+<div id="layout-grid" role="group" aria-label="地图编辑网格" aria-describedby="edit-grid-instructions"></div>
+<details><summary>JSON 配置</summary>
+<label for="layout-editor">地图配置 JSON</label>
+<textarea id="layout-editor" spellcheck="false" disabled></textarea>
+</details>
+<div class="toolbar">
+<label>导入 JSON <input id="layout-file" type="file" accept=".json,application/json"></label>
+<button id="layout-revert" type="button">读取当前地图</button>
+<button id="layout-save" type="button">保存 JSON</button>
+<button id="layout-apply" type="button" disabled>应用地图</button>
+</div>
+<p id="layout-message" role="status"></p>
+</details>
+</section>
 </main>
 <script>
 const map = document.querySelector('#map');
 const events = document.querySelector('#events');
 const status = document.querySelector('#status');
 const text = (selector, value) => document.querySelector(selector).textContent = value;
+const pause = document.querySelector('#pause');
+const step = document.querySelector('#step');
+const stationsFilter = document.querySelector('#station');
+const anomalyFilter = document.querySelector('#anomalies');
+const canvas = document.querySelector('#trend');
+const layoutDetails = document.querySelector('#layout-details');
+const editor = document.querySelector('#layout-editor');
+const layoutGrid = document.querySelector('#layout-grid');
+const editTool = document.querySelector('#edit-tool');
+const editAnomaly = document.querySelector('#edit-anomaly');
+const layoutFile = document.querySelector('#layout-file');
+const applyLayout = document.querySelector('#layout-apply');
+const layoutMessage = document.querySelector('#layout-message');
+const injection = document.querySelector('#injection');
+const activeIncidents = document.querySelector('#active-incidents');
+const resolvedIncidents = document.querySelector('#resolved-incidents');
+let mappedSession;
+let robotCell;
+let editorRevision = 0;
+let currentState;
+let commandPending = false;
+let commandError = '';
+let revision = 0;
 let lastEvents = '';
+let lastIncidents = '';
 function render(data) {
+  currentState = data;
+  pause.textContent = data.paused ? '继续巡检' : '暂停巡检';
+  updateControls();
+  text('#rounds', '已完成 ' + data.completed_patrols + ' 轮');
+  text('#threshold', '异常分数阈值 ' + data.threshold);
+  if (mappedSession !== data.session) {
+    mappedSession = data.session;
+    stationsFilter.replaceChildren(new Option('全部', ''));
+    for (const name of Object.keys(data.stations)) stationsFilter.add(new Option(name, name));
+    buildMap(data);
+  }
   text('#mode', data.mode === 'simulation' ? '全模拟' : '真实传感器 · 模拟移动');
   const current = data.path[data.index];
-  text('#position', current ? '当前位置 (' + current.join(', ') + ')' : '等待出发');
+  const arrival = data.visited ? ' · ' + data.visited : '';
+  text('#position', current ? '当前位置 (' + current.join(', ') + ')' + arrival : '等待出发');
+  text('#progress', '本轮步数 ' + Math.max(0, data.index) + ' / ' + (data.path.length - 1) +
+    ' · 下一站 ' + data.next_station);
+  if (robotCell) robotCell.classList.remove('robot');
+  robotCell = current && map.children[current[1] * data.grid[0].length + current[0]];
+  if (robotCell) robotCell.classList.add('robot');
+  status.textContent = commandError || data.error || (data.events.length ? '' : '等待首个站点读数');
+  renderHistory();
+  renderIncidents();
+}
+function updateControls() {
+  if (!currentState) return;
+  pause.disabled = commandPending;
+  step.disabled = commandPending || !currentState.paused;
+  applyLayout.disabled = commandPending || !currentState.paused || editor.disabled;
+  injection.disabled = commandPending;
+  for (const button of activeIncidents.querySelectorAll('button')) button.disabled = commandPending;
+}
+function renderIncidents() {
+  const {incidents, injection: scenario, session} = currentState;
+  injection.hidden = !scenario;
+  if (scenario) {
+    injection.textContent = (scenario.enabled ? '停止模拟异常' : '注入模拟异常') + ' · ' + scenario.station;
+  }
+  text('#incident-count', '待处理 ' + incidents.active.filter(item => !item.acknowledged).length +
+    ' · 已恢复 ' + incidents.resolved);
+  const signature = JSON.stringify([session, incidents]);
+  if (signature === lastIncidents) return;
+  lastIncidents = signature;
+  function row(incident, active) {
+    const element = document.createElement('div');
+    element.className = 'incident';
+    const details = document.createElement('div');
+    details.textContent = incident.station + ' · ' +
+      (active ? (incident.acknowledged ? '已确认' : '待确认') : '已恢复');
+    const info = document.createElement('small');
+    info.textContent = '异常采样 ' + incident.observations + ' 次 · 峰值 ' + incident.peak_score +
+      ' · ' + new Date(incident.resolved_at || incident.last_seen).toLocaleTimeString();
+    details.append(info);
+    element.append(details);
+    if (active && !incident.acknowledged) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '确认告警';
+      button.setAttribute('aria-label', '确认 ' + incident.station + ' 告警');
+      button.disabled = commandPending;
+      button.addEventListener('click', () => control('acknowledge', {session, id:incident.id}));
+      element.append(button);
+    }
+    return element;
+  }
+  activeIncidents.replaceChildren(...incidents.active.map(item => row(item, true)));
+  if (!incidents.active.length) activeIncidents.textContent = '当前没有活动事件。';
+  resolvedIncidents.replaceChildren(...incidents.recently_resolved.map(item => row(item, false)));
+  document.querySelector('#resolved').hidden = !incidents.recently_resolved.length;
+}
+function buildMap(data) {
+  map.style.setProperty('--columns', data.grid[0].length);
   const route = new Set(data.path.map(String));
   const stations = new Map(Object.entries(data.stations).map(([name, point]) => [String(point), name]));
   const cells = data.grid.flatMap((row, y) => Array.from(row, (value, x) => {
@@ -50,34 +215,286 @@ function render(data) {
       cell.title = stations.get(key);
       cell.textContent = stations.get(key)[0];
     }
-    if (current && String(current) === key) {
-      cell.classList.add('robot');
-      cell.textContent = '●';
-    }
     return cell;
   }));
+  robotCell = undefined;
   map.replaceChildren(...cells);
-  status.textContent = data.error || (data.events.length ? '' : '等待首个站点读数');
-  const signature = JSON.stringify(data.events);
-  if (signature === lastEvents) return;
+}
+function renderHistory(force = false) {
+  if (!currentState) return;
+  const history = currentState.events.filter(event => (
+    event.mode === currentState.mode &&
+    (!stationsFilter.value || event.station === stationsFilter.value)
+  ));
+  const filtered = anomalyFilter.checked ? history.filter(event => event.anomaly) : history;
+  const signature = JSON.stringify(filtered);
+  if (!force && signature === lastEvents) return;
   lastEvents = signature;
-  events.replaceChildren(...data.events.slice().reverse().map(event => {
+  events.replaceChildren(...filtered.slice(-30).reverse().map(event => {
     const row = document.createElement('div');
     row.className = event.anomaly ? 'event warning' : 'event';
     row.textContent = event.station + ' · ' + (event.anomaly ? '异常' : '正常');
     const detail = document.createElement('small');
-    detail.textContent = event.temperature + ' °C  /  ' + event.humidity + '% RH  /  异常分数 ' + event.score;
+    detail.textContent = new Date(event.time).toLocaleTimeString() + '  /  ' +
+      event.temperature + ' °C  /  ' + event.humidity + '% RH  /  异常分数 ' + event.score;
     row.append(detail);
     return row;
   }));
+  if (!filtered.length) events.textContent = '当前筛选条件下没有记录。';
+  drawTrend(filtered.slice(-30));
 }
-async function refresh() {
+
+function drawTrend(history) {
+  const scale = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(scale, scale);
+  ctx.font = '12px system-ui';
+  if (!history.length) {
+    text('#trend-summary', '当前筛选条件下没有读数。');
+    return;
+  }
+  const last = history[history.length - 1];
+  text('#trend-summary', '最近 ' + history.length + ' 条读数 · 最新 ' +
+    last.temperature + ' °C / ' + last.humidity + '% RH');
+  function series(key, label, top, color) {
+    const values = history.map(event => event[key]);
+    const low = Math.floor(Math.min(...values));
+    const high = Math.max(low + 1, Math.ceil(Math.max(...values)));
+    const left = 64;
+    const right = width - 18;
+    const chartHeight = 65;
+    ctx.fillStyle = '#aac3be';
+    ctx.fillText(label, 0, top);
+    for (const [value, y] of [[high, top+15], [low, top+15+chartHeight]]) {
+      ctx.fillText(String(value), 0, y + 4);
+      ctx.strokeStyle = '#37545b';
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(right, y);
+      ctx.stroke();
+    }
+    const points = values.map((value, i) => [
+      values.length === 1 ? left : left + i * (right-left) / (values.length-1),
+      top + 15 + chartHeight * (high-value) / (high-low)
+    ]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    points.forEach(([x, y], i) => i ? ctx.lineTo(x, y) : ctx.moveTo(x, y));
+    ctx.stroke();
+    points.forEach(([x, y], i) => {
+      ctx.fillStyle = history[i].anomaly ? '#ffb685' : color;
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, 2 * Math.PI);
+      ctx.fill();
+    });
+  }
+  series('temperature', '温度 °C', 15, '#99e3ca');
+  series('humidity', '湿度 % RH', 128, '#a0bcff');
+}
+
+stationsFilter.addEventListener('change', () => renderHistory(true));
+anomalyFilter.addEventListener('change', () => renderHistory(true));
+window.addEventListener('resize', () => renderHistory(true));
+async function control(action, body, message = status, success = '') {
+  if (!currentState || commandPending) return;
+  commandPending = true;
+  commandError = '';
+  updateControls();
+  revision++;
   try {
+    const headers = {'X-Orbit-Control':'dashboard'};
+    const request = {method:'POST', headers};
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      request.body = JSON.stringify(body);
+    }
+    const response = await fetch('/api/' + action, request);
+    if (!response.ok) {
+      const details = await response.json().catch(() => ({}));
+      throw new Error(details.error || '无法更新巡检状态，请重试。');
+    }
+    render(await response.json());
+    if (success) message.textContent = success;
+  } catch (error) {
+    if (message === status) commandError = error.message;
+    message.textContent = error.message;
+  } finally {
+    commandPending = false;
+    updateControls();
+  }
+}
+pause.addEventListener('click', () => control(currentState.paused ? 'resume' : 'pause'));
+step.addEventListener('click', () => control('step'));
+injection.addEventListener('click', () => {
+  if (currentState && currentState.injection) {
+    control('injection', {enabled:!currentState.injection.enabled});
+  }
+});
+function showLayout(config) {
+  editor.value = JSON.stringify(config, null, 2);
+  editor.disabled = false;
+  updateControls();
+  drawLayoutEditor(config);
+}
+
+function drawLayoutEditor(config) {
+  if (!config || !Array.isArray(config.grid) || !Array.isArray(config.stations) ||
+      !config.grid.length || config.grid.length > 30 ||
+      config.grid.some(row => typeof row !== 'string' || row.length !== config.grid[0].length ||
+        row.length < 2 || row.length > 30 || /[^.#]/.test(row)) ||
+      config.stations.some(item => !item || typeof item.name !== 'string' ||
+        !Array.isArray(item.position) || item.position.length !== 2)) {
+    layoutGrid.replaceChildren();
+    return;
+  }
+  const selected = editTool.value;
+  editTool.replaceChildren(new Option('切换障碍', ''));
+  editAnomaly.replaceChildren(new Option('无', ''));
+  config.stations.forEach((station, i) => {
+    editTool.add(new Option('移动 ' + station.name, String(i)));
+    editAnomaly.add(new Option(station.name, station.name));
+  });
+  editTool.value = selected === '' || Number(selected) < config.stations.length ? selected : '';
+  editAnomaly.value = config.anomaly_station || '';
+  const byCell = new Map(config.stations.map(item => [String(item.position), item.name]));
+  layoutGrid.style.setProperty('--columns', config.grid[0].length);
+  layoutGrid.replaceChildren(...config.grid.flatMap((row, y) => Array.from(row, (value, x) => {
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.dataset.x = x;
+    cell.dataset.y = y;
+    const station = byCell.get(String([x,y]));
+    const label = station || (value === '#' ? '障碍' : '通道');
+    cell.className = 'cell' + (station ? ' station' : value === '#' ? ' wall' : '');
+    cell.textContent = station ? station[0] : '';
+    cell.title = label;
+    cell.setAttribute('aria-label', label + ' (' + x + ', ' + y + ')');
+    return cell;
+  })));
+}
+
+function editCell(config, x, y) {
+  if (config.stations.some(item => item.position[0] === x && item.position[1] === y)) {
+    throw new Error('这个格子已有站点。');
+  }
+  const row = config.grid[y];
+  if (editTool.value === '') {
+    config.grid[y] = row.slice(0,x) + (row[x] === '#' ? '.' : '#') + row.slice(x+1);
+  } else {
+    if (row[x] === '#') throw new Error('请选择一个通道格子。');
+    config.stations[Number(editTool.value)].position = [x,y];
+  }
+}
+
+layoutGrid.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  try {
+    const config = JSON.parse(editor.value);
+    const x = Number(button.dataset.x);
+    const y = Number(button.dataset.y);
+    editCell(config, x, y);
+    editorRevision++;
+    showLayout(config);
+    layoutGrid.children[y * config.grid[0].length + x].focus();
+    layoutMessage.textContent = '草稿已更新，应用后生效。';
+  } catch (error) {
+    layoutMessage.textContent = error.message;
+  }
+});
+editAnomaly.addEventListener('change', () => {
+  try {
+    const config = JSON.parse(editor.value);
+    config.anomaly_station = editAnomaly.value || null;
+    editor.value = JSON.stringify(config, null, 2);
+    editorRevision++;
+    layoutMessage.textContent = '草稿已更新，应用后生效。';
+  } catch {
+    layoutMessage.textContent = '请先修正 JSON 格式。';
+  }
+});
+editor.addEventListener('change', () => {
+  try {
+    drawLayoutEditor(JSON.parse(editor.value));
+  } catch {
+    layoutGrid.replaceChildren();
+  }
+});
+
+async function loadCurrentLayout() {
+  const startedAt = ++editorRevision;
+  try {
+    const response = await fetch('/api/layout');
+    if (!response.ok) throw new Error();
+    const config = await response.json();
+    if (startedAt !== editorRevision) return;
+    showLayout(config);
+    layoutMessage.textContent = '已读取当前地图。';
+  } catch {
+    if (startedAt === editorRevision) layoutMessage.textContent = '无法读取地图。';
+  }
+}
+
+layoutDetails.addEventListener('toggle', () => {
+  if (layoutDetails.open && editor.disabled) loadCurrentLayout();
+});
+document.querySelector('#layout-revert').addEventListener('click', loadCurrentLayout);
+editor.addEventListener('input', () => { editorRevision++; });
+layoutFile.addEventListener('change', async () => {
+  const file = layoutFile.files[0];
+  if (!file) return;
+  const startedAt = ++editorRevision;
+  try {
+    if (file.size > 16384) throw new Error('地图文件不得超过 16 KiB。');
+    const config = JSON.parse(await file.text());
+    if (startedAt !== editorRevision) return;
+    showLayout(config);
+    layoutMessage.textContent = '已导入文件。点击「应用地图」开始新任务。';
+  } catch (error) {
+    layoutMessage.textContent = error.message;
+  } finally {
+    layoutFile.value = '';
+  }
+});
+document.querySelector('#layout-save').addEventListener('click', () => {
+  try {
+    const config = JSON.parse(editor.value);
+    const url = URL.createObjectURL(new Blob([JSON.stringify(config, null, 2)], {type:'application/json'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'inspection-layout.json';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch {
+    layoutMessage.textContent = '请先修正 JSON 格式。';
+  }
+});
+applyLayout.addEventListener('click', async () => {
+  if (!currentState || !currentState.paused || commandPending) return;
+  let config;
+  try {
+    config = JSON.parse(editor.value);
+  } catch {
+    layoutMessage.textContent = '请先修正 JSON 格式。';
+    return;
+  }
+  await control('layout', config, layoutMessage, '新地图已应用。可以前进一步或继续巡检。');
+});
+async function refresh() {
+  const startedAt = revision;
+  try {
+    if (commandPending) return;
     const response = await fetch('/api/mission');
     if (!response.ok) throw new Error();
-    render(await response.json());
+    const state = await response.json();
+    if (startedAt === revision) render(state);
   } catch {
-    status.textContent = '连接中断，正在重试。';
+    if (startedAt === revision) status.textContent = '连接中断，正在重试。';
   } finally {
     setTimeout(refresh, 450);
   }
