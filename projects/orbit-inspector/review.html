@@ -85,6 +85,14 @@ async function get(path) {
   if (!response.ok) throw new Error(String(response.status));
   return response.json();
 }
+const reasonLabels = {
+  baseline:'偏离基线', temperature_below_min:'温度低于下限', temperature_above_max:'温度高于上限',
+  humidity_below_min:'湿度低于下限', humidity_above_max:'湿度高于上限'
+};
+function explainReading(event) {
+  if (!event.anomaly) return '';
+  return event.reasons?.length ? ' · ' + event.reasons.map(code => reasonLabels[code] || code).join('、') : ' · 异常';
+}
 function showPlayback(data) {
   $('playback').hidden = false;
   if (data.title) document.querySelector('h1').textContent = data.title;
@@ -151,7 +159,7 @@ function showPlayback(data) {
     const reading = trace.get(selectedRound + ':' + frame);
     $('reading').textContent = reading ?
       new Date(reading.time).toLocaleTimeString() + ' · ' + reading.temperature + ' °C · ' +
-      reading.humidity + '% RH · 分数 ' + reading.score + (reading.anomaly ? ' · 异常' : '') :
+      reading.humidity + '% RH · 分数 ' + reading.score + explainReading(reading) :
       data.arrivals[frame] ? '此帧没有归档读数。' : '';
   }
   function start() {

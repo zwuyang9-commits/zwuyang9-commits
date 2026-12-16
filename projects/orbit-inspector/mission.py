@@ -1,8 +1,10 @@
 """Plan inspection routes and learn an environmental baseline."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import hypot, isfinite
 from statistics import mean, stdev
+
+from limits import validate_limits
 
 MAP = (
     "..........",
@@ -20,6 +22,7 @@ class Layout:
     grid: tuple
     stations: dict
     anomaly_station: str = None
+    bounds: dict = field(default_factory=dict)
 
     def as_config(self):
         return {
@@ -27,6 +30,7 @@ class Layout:
             "stations": [{"name": name, "position": list(point)}
                          for name, point in self.stations.items()],
             "anomaly_station": self.anomaly_station,
+            **({"bounds": self.bounds} if self.bounds else {}),
         }
 
     @classmethod
@@ -62,7 +66,11 @@ class Layout:
         anomaly = config.get("anomaly_station")
         if anomaly is not None and (not isinstance(anomaly, str) or anomaly not in stations):
             raise ValueError("anomaly_station must name a configured station")
-        return cls(tuple(grid), stations, anomaly)
+        bounds = config.get("bounds", {})
+        if not isinstance(bounds, dict) or bounds.keys() - stations.keys():
+            raise ValueError("Station bounds must reference configured stations")
+        limits = {name: validate_limits(value) for name, value in bounds.items()}
+        return cls(tuple(grid), stations, anomaly, limits)
 
 
 DEFAULT_LAYOUT = Layout(MAP, STATIONS, "设备区")

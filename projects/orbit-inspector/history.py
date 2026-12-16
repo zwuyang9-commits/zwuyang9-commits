@@ -40,7 +40,7 @@ def spreadsheet_text(value):
 def csv_snapshot(records):
     """Export a bounded readout with spreadsheet-safe station names."""
     output = io.StringIO(newline="")
-    writer = csv.DictWriter(output, fieldnames=FIELDS)
+    writer = csv.DictWriter(output, fieldnames=FIELDS, extrasaction="ignore")
     writer.writeheader()
     for record in records:
         writer.writerow(dict(record, station=spreadsheet_text(record["station"])))
@@ -71,7 +71,7 @@ class History:
         except FileNotFoundError:
             empty, incomplete = True, False
         with self.path.open("a", newline="", encoding="utf-8") as file:
-            writer = csv.DictWriter(file, fieldnames=FIELDS)
+            writer = csv.DictWriter(file, fieldnames=FIELDS, extrasaction="ignore")
             if empty:
                 writer.writeheader()
             if incomplete:

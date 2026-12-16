@@ -22,9 +22,10 @@ class Incidents:
             self.total += 1
             incident = dict(id=self.total, station=station, opened_at=event["time"],
                             observations=0, peak_score=0, acknowledged=False,
-                            last_seen=event["time"], resolved_at=None)
+                            last_seen=event["time"], resolved_at=None, reasons=[])
             self.open[station] = incident
         incident["observations"] += 1
+        incident["reasons"] = list(dict.fromkeys([*incident["reasons"], *event.get("reasons", [])]))
         incident["peak_score"] = max(incident["peak_score"], event["score"])
         incident["last_seen"] = event["time"]
 

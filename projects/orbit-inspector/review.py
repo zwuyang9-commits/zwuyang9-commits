@@ -1,6 +1,7 @@
 """Reconstruct legacy routes and compare archived station metrics."""
 import csv
 import io
+import json
 
 from history import spreadsheet_text
 from mission import Layout, plan
@@ -115,8 +116,9 @@ def trace_csv(trace):
     output = io.StringIO(newline="")
     writer = csv.writer(output)
     fields = ("round", "step", "time", "station", "temperature", "humidity", "score", "anomaly", "mode")
-    writer.writerow(fields)
+    writer.writerow((*fields, "reasons", "bounds"))
     for event in trace:
         writer.writerow([spreadsheet_text(event[field]) if field == "station" else event[field]
-                         for field in fields])
+                         for field in fields] + ["|".join(event.get("reasons", [])),
+                                                 json.dumps(event.get("bounds", {}), sort_keys=True)])
     return output.getvalue().encode("utf-8-sig")

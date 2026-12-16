@@ -406,6 +406,44 @@ class OrbitTest(unittest.TestCase):
         self.assertIsNone(mission.snapshot()["archive_error"])
         self.assertEqual(mission.archive.read(mission.session_id)["failures"], 5)
 
+    def test_station_bounds_override_normal_baseline_and_archive_reasons(self):
+        class StableSensor:
+            def read(self, station):
+                return 22.0, 47.0
+
+        baseline = Baseline.fit([(22, 47), (22, 47)])
+        mission = Mission(StableSensor(), "bme280", baseline, self.csv, paused=True)
+        limits = {"temperature_max": 21, "humidity_min": 48}
+        self.assertFalse(mission.set_station_bounds("stale", "入口", limits))
+        self.assertTrue(mission.set_station_bounds(mission.session_id, "入口", limits))
+        mission.step(single=True)
+        event = mission.snapshot()["events"][-1]
+        self.assertTrue(event["anomaly"])
+        self.assertEqual(event["score"], 0)
+        self.assertEqual(event["reasons"], ["temperature_above_max", "humidity_below_min"])
+        saved = mission.archive.read(mission.save_report())
+        self.assertEqual(saved["trace"][-1]["bounds"], limits)
+        self.assertEqual(saved["alert_reasons"]["humidity_below_min"], 1)
+        self.assertEqual(saved["incidents"]["active"][0]["reasons"], event["reasons"])
+        self.assertEqual(Layout.from_config(saved["layout"]).bounds["入口"], limits)
+        self.assertIn("温度高于上限", render_report(saved))
+        mission.set_station_bounds(mission.session_id, "入口", {})
+        self.assertEqual(event["bounds"], limits)
+        self.assertEqual(mission.snapshot()["bounds"], {})
+
+    def test_bounds_reject_unknown_station_and_reversed_or_invalid_values(self):
+        from limits import validate_limits
+        for invalid in ({"temperature_min": 30, "temperature_max": 20},
+                        {"humidity_max": 101}, {"humidity_min": True},
+                        {"temperature_min": float("nan")}, {"bogus": 1}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                validate_limits(invalid)
+        config = {"grid": ["..", ".."], "stations": [
+            {"name": "A", "position": [0, 0]}, {"name": "B", "position": [1, 0]},
+        ], "bounds": {"Missing": {"temperature_max": 20}}}
+        with self.assertRaises(ValueError):
+            Layout.from_config(config)
+
     def test_http_dashboard_and_controls(self):
         script = Path(__file__).with_name("server.py")
         with subprocess.Popen(
@@ -516,6 +554,9 @@ class OrbitTest(unittest.TestCase):
                     self.assertIn("change_percentage_points", response.read().decode("utf-8-sig"))
                 with urlopen(base + "/review", timeout=3) as response:
                     self.assertIn("路线回放", response.read().decode())
+                configured = json_response("/api/station-bounds", "POST",
+                    {"session": restored["session"], "station": "A", "bounds": {"temperature_max": 18}})
+                self.assertEqual(configured["bounds"]["A"], {"temperature_max": 18})
                 target = json_response("/api/round-target", "POST",
                                        {"session": restored["session"], "rounds": 1})
                 self.assertEqual(target["round_target"], 1)
@@ -525,6 +566,10 @@ class OrbitTest(unittest.TestCase):
                 self.assertTrue(final["paused"])
                 saved = json_response("/archive/" + final["session"] + ".json")
                 self.assertEqual(saved["completed_patrols"], 1)
+                self.assertEqual(saved["alert_reasons"]["temperature_above_max"], 2)
+                with urlopen(base + "/archive/" + final["session"] + ".csv", timeout=3) as response:
+                    exported = list(csv.DictReader(io.StringIO(response.read().decode("utf-8-sig"))))
+                self.assertEqual(exported[0]["reasons"], "temperature_above_max")
                 with self.assertRaises(HTTPError) as denied:
                     json_response("/api/resume", "POST")
                 self.assertEqual(denied.exception.code, 409)

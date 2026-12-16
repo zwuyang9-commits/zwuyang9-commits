@@ -6,8 +6,8 @@ import sys
 import threading
 import uuid
 import time
-from collections import deque
-from dataclasses import asdict
+from collections import Counter, deque
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from archive import Archive
 from history import History, csv_snapshot
+from limits import triggered_limits, validate_limits
 from incidents import Incidents
 from mission import Baseline, DEFAULT_LAYOUT, Layout, plan
 from mission_report import render_report
@@ -72,6 +73,7 @@ class Mission:
         self.started_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         self.incidents = Incidents()
         self.recent_trace = deque(maxlen=200)
+        self.alert_reasons = Counter()
         self.metrics = {station: {"samples": 0, "alerts": 0, "max_score": None, "failures": 0}
                         for station in layout.stations}
         self.index = -1
@@ -104,16 +106,22 @@ class Mission:
         try:
             temperature, humidity = self.source.read(station)
             score = self.baseline.score(temperature, humidity)
+            bounds = self.layout.bounds.get(station, {})
+            reasons = triggered_limits(bounds, temperature, humidity)
+            if score >= self.threshold:
+                reasons.insert(0, "baseline")
             event = {
                 "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 "station": station, "temperature": round(temperature, 2),
                 "humidity": round(humidity, 2), "score": round(score, 2),
-                "anomaly": score >= self.threshold, "mode": self.mode,
+                "anomaly": bool(reasons), "mode": self.mode,
+                "reasons": reasons, "bounds": bounds.copy(),
             }
             self.history.append(event)
             round_number = self.completed_patrols + (self.index < len(self.path) - 1)
             self.recent_trace.append(dict(event, step=self.index, round=round_number))
             self.incidents.observe(event)
+            self.alert_reasons.update(reasons)
             metrics = self.metrics[station]
             metrics["max_score"] = max(metrics["max_score"] or 0, event["score"])
             metrics["samples"] += 1
@@ -138,7 +146,7 @@ class Mission:
                 failures=sum(metric["failures"] for metric in self.metrics.values()),
                 incidents=self.incidents.snapshot(), baseline=asdict(self.baseline),
                 threshold=self.threshold, last_step=self.index,
-                trace=list(self.recent_trace),
+                trace=list(self.recent_trace), alert_reasons=dict(self.alert_reasons),
                 route={"path": self.path, "arrivals": list(self.arrivals.items())},
                 layout=self.layout.as_config(),
                 stations={name: metric.copy() for name, metric in self.metrics.items()},
@@ -200,6 +208,20 @@ class Mission:
             self.paused = paused
             return True
 
+    def set_station_bounds(self, session, station, bounds):
+        with self.lock:
+            if session != self.session_id:
+                return False
+            if station not in self.layout.stations:
+                raise ValueError("Unknown station")
+            updated = self.layout.bounds.copy()
+            if bounds:
+                updated[station] = bounds
+            else:
+                updated.pop(station, None)
+            self.layout = replace(self.layout, bounds=updated)
+            return True
+
     def remaining_steps(self):
         if self.round_target is None:
             return None
@@ -217,6 +239,7 @@ class Mission:
                         path=self.path, index=self.index, events=list(self.history.recent),
                         error=self.error, paused=self.paused, archive_error=self.archive_error,
                         round_target=self.round_target, target_reached_at=self.target_reached_at,
+                        bounds=self.layout.bounds,
                         failures={name: metric["failures"] for name, metric in self.metrics.items()},
                         remaining_steps=self.remaining_steps(),
                         visited=self.arrivals.get(self.index), session=self.session_id, title=self.title,
@@ -352,7 +375,7 @@ def main():
 
         def do_POST(self):
             if self.path not in ("/api/pause", "/api/resume", "/api/step", "/api/layout",
-                                 "/api/acknowledge", "/api/injection", "/api/archive", "/api/title", "/api/round-target"):
+                                 "/api/acknowledge", "/api/injection", "/api/archive", "/api/title", "/api/round-target", "/api/station-bounds"):
                 self.send_error(404)
                 return
             # The dashboard sends a custom header that browser forms cannot set.
@@ -365,7 +388,7 @@ def main():
                 except OSError:
                     self.respond_json({"error": "Unable to save the report"}, status=500)
                 return
-            if self.path in ("/api/layout", "/api/acknowledge", "/api/injection", "/api/title", "/api/round-target"):
+            if self.path in ("/api/layout", "/api/acknowledge", "/api/injection", "/api/title", "/api/round-target", "/api/station-bounds"):
                 self.handle_json_action()
                 return
             if self.path == "/api/step":
@@ -396,6 +419,13 @@ def main():
                         raise ValueError("Provide the mission session and incident ID")
                     changed = mission.acknowledge(config["session"], config["id"])
                     conflict = "This incident is no longer active"
+                elif self.path == "/api/station-bounds":
+                    session, station = config.get("session"), config.get("station")
+                    if not isinstance(session, str) or not isinstance(station, str):
+                        raise ValueError("Provide a mission ID and station")
+                    bounds = validate_limits(config.get("bounds"))
+                    changed = mission.set_station_bounds(session, station, bounds)
+                    conflict = "The active mission has changed"
                 elif self.path == "/api/round-target":
                     session = config.get("session")
                     rounds = config.get("rounds", "")

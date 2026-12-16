@@ -72,6 +72,19 @@ section { border:1px solid #284149; background:#122126; border-radius:18px; padd
 <label><input id="anomalies" type="checkbox"> 只看异常</label>
 <a class="download" href="/readings.csv">导出近期 CSV</a>
 </div>
+<details>
+<summary>站点告警范围</summary>
+<form id="bounds-form" class="toolbar">
+<label>站点 <select id="bounds-station"></select></label>
+<label>最低温度 °C <input name="temperature_min" type="number" min="-100" max="200" step="any"></label>
+<label>最高温度 °C <input name="temperature_max" type="number" min="-100" max="200" step="any"></label>
+<label>最低湿度 % RH <input name="humidity_min" type="number" min="0" max="100" step="any"></label>
+<label>最高湿度 % RH <input name="humidity_max" type="number" min="0" max="100" step="any"></label>
+<button type="submit">保存范围</button>
+</form>
+<p>留空表示不限制该项。范围从下一次采样起生效。</p>
+<p id="bounds-status" role="status"></p>
+</details>
 <p id="status" role="status"></p><p id="sampling-quality"></p><div id="events"></div></section>
 <section id="incident-panel"><h2>异常事件</h2>
 <div class="toolbar"><strong id="incident-count">等待巡检数据</strong>
@@ -171,6 +184,7 @@ function render(data) {
     document.querySelector('#round-target').value = data.round_target ?? '';
     stationsFilter.replaceChildren(new Option('全部', ''));
     for (const name of Object.keys(data.stations)) stationsFilter.add(new Option(name, name));
+    boundsStation.replaceChildren(...Object.keys(data.stations).map(name => new Option(name, name)));
     buildMap(data);
   }
   text('#mode', data.mode === 'simulation' ? '全模拟' : '真实传感器 · 模拟移动');
@@ -186,6 +200,7 @@ function render(data) {
   const failures = Object.entries(data.failures).filter(([, count]) => count > 0);
   text('#sampling-quality', failures.length ? '采样失败 · ' +
     failures.map(([station, count]) => station + ' ' + count + ' 次').join('、') : '');
+  refreshBounds();
   renderHistory();
   renderIncidents();
 }
@@ -218,6 +233,8 @@ function renderIncidents() {
     const info = document.createElement('small');
     info.textContent = '异常采样 ' + incident.observations + ' 次 · 峰值 ' + incident.peak_score +
       ' · ' + new Date(incident.resolved_at || incident.last_seen).toLocaleTimeString();
+    const reasonText = describeReasons(incident);
+    if (reasonText) info.textContent += reasonText;
     details.append(info);
     element.append(details);
     if (active && !incident.acknowledged) {
@@ -263,7 +280,7 @@ function renderHistory(force = false) {
     (!stationsFilter.value || event.station === stationsFilter.value)
   ));
   const filtered = anomalyFilter.checked ? history.filter(event => event.anomaly) : history;
-  const signature = JSON.stringify(filtered);
+  const signature = JSON.stringify([filtered, currentState.bounds[stationsFilter.value]]);
   if (!force && signature === lastEvents) return;
   lastEvents = signature;
   events.replaceChildren(...filtered.slice(-30).reverse().map(event => {
@@ -272,7 +289,7 @@ function renderHistory(force = false) {
     row.textContent = event.station + ' · ' + (event.anomaly ? '异常' : '正常');
     const detail = document.createElement('small');
     detail.textContent = new Date(event.time).toLocaleTimeString() + '  /  ' +
-      event.temperature + ' °C  /  ' + event.humidity + '% RH  /  异常分数 ' + event.score;
+      event.temperature + ' °C  /  ' + event.humidity + '% RH  /  异常分数 ' + event.score + describeReasons(event);
     row.append(detail);
     return row;
   }));
@@ -293,13 +310,17 @@ function drawTrend(history) {
     text('#trend-summary', '当前筛选条件下没有读数。');
     return;
   }
+  const selectedBounds = currentState.bounds[stationsFilter.value] || {};
   const last = history[history.length - 1];
   text('#trend-summary', '最近 ' + history.length + ' 条读数 · 最新 ' +
-    last.temperature + ' °C / ' + last.humidity + '% RH');
+    last.temperature + ' °C / ' + last.humidity + '% RH' +
+    (Object.keys(selectedBounds).length ? ' · 虚线为当前告警边界' : ''));
   function series(key, label, top, color) {
     const values = history.map(event => event[key]);
-    const low = Math.floor(Math.min(...values));
-    const high = Math.max(low + 1, Math.ceil(Math.max(...values)));
+    const bounds = ['_min', '_max'].map(suffix => selectedBounds[key + suffix])
+      .filter(Number.isFinite);
+    const low = Math.floor(Math.min(...values, ...bounds));
+    const high = Math.max(low + 1, Math.ceil(Math.max(...values, ...bounds)));
     const left = 64;
     const right = width - 18;
     const chartHeight = 65;
@@ -313,6 +334,16 @@ function drawTrend(history) {
       ctx.lineTo(right, y);
       ctx.stroke();
     }
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = '#ffb685';
+    for (const bound of bounds) {
+      const y = top + 15 + chartHeight * (high-bound) / (high-low);
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(right, y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
     const points = values.map((value, i) => [
       values.length === 1 ? left : left + i * (right-left) / (values.length-1),
       top + 15 + chartHeight * (high-value) / (high-low)
@@ -364,6 +395,41 @@ async function control(action, body, message = status, success = '') {
     updateControls();
   }
 }
+const boundsForm = document.querySelector('#bounds-form');
+const boundsStation = document.querySelector('#bounds-station');
+const boundsStatus = document.querySelector('#bounds-status');
+const boundsFields = [...boundsForm.querySelectorAll('input')];
+let boundsVersion;
+
+function describeReasons(event) {
+  const translations = {
+    baseline: '偏离基线',
+    temperature_below_min: '温度低于下限', temperature_above_max: '温度高于上限',
+    humidity_below_min: '湿度低于下限', humidity_above_max: '湿度高于上限'
+  };
+  return event.reasons?.length ? ' · ' + event.reasons.map(code => translations[code] || code).join('、') : '';
+}
+
+function refreshBounds() {
+  const selected = boundsStation.value;
+  const bounds = currentState?.bounds[selected] || {};
+  const version = JSON.stringify([currentState?.session, selected, bounds]);
+  if (version === boundsVersion) return;
+  boundsVersion = version;
+  boundsFields.forEach(input => { input.value = bounds[input.name] ?? ''; });
+}
+boundsStation.addEventListener('change', () => {
+  boundsStatus.textContent = '';
+  refreshBounds();
+});
+boundsForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (!currentState || !boundsStation.value || commandPending) return;
+  const bounds = Object.fromEntries(boundsFields.filter(input => input.value !== '')
+    .map(input => [input.name, input.valueAsNumber]));
+  await control('station-bounds', {session:currentState.session, station:boundsStation.value, bounds},
+    boundsStatus, '告警范围已保存。');
+});
 const roundField = document.querySelector('#round-target');
 const roundForm = document.querySelector('#round-form');
 async function changeRoundTarget(rounds) {
