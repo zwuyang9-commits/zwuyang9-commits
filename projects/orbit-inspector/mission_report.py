@@ -8,7 +8,7 @@ def render_report(report):
         peak = metrics["max_score"]
         rows.append(
             f'<tr><th scope="row">{escape(name)}</th><td>{metrics["samples"]}</td>'
-            f'<td>{metrics["alerts"]}</td><td>{peak if peak is not None else "—"}</td></tr>'
+            f'<td>{metrics["alerts"]}</td><td>{metrics.get("failures", "—")}</td><td>{peak if peak is not None else "—"}</td></tr>'
         )
     incidents = report["incidents"]
     incident_rows = []
@@ -24,6 +24,10 @@ def render_report(report):
         )
     mode = "全模拟" if report["mode"] == "simulation" else "BME280 采集 · 模拟移动"
     title = escape(report.get("title") or "室内环境巡检报告")
+    target = report.get("round_target")
+    finished = report.get("target_reached_at")
+    target_status = '已达成' if finished else '进行中'
+    target_summary = f'<p>目标轮数 {escape(str(target))} · {target_status}</p>' if target else ''
     recent = "".join(incident_rows) or '<tr><td colspan="5">没有异常事件。</td></tr>'
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -45,10 +49,12 @@ thead {{ background:#e9f2f1; }}
 <p>Orbit Inspector · {mode}</p>
 <p>任务 {escape(report["session"])} · 开始时间 {escape(report["started_at"])}</p>
 <p>完成 <strong>{report["completed_patrols"]}</strong> 轮 · 采样 <strong>{report["samples"]}</strong> 次
+ · 采样失败 <strong>{report.get("failures", "—")}</strong> 次
  · 异常读数 <strong>{report["alerts"]}</strong> 条 · 分数阈值 {report["threshold"]}</p>
+{target_summary}
 <h2>站点统计</h2>
 <div class="table-wrap"><table>
-<thead><tr><th>站点</th><th>采样</th><th>异常读数</th><th>最高分</th></tr></thead>
+<thead><tr><th>站点</th><th>采样</th><th>异常读数</th><th>采样失败</th><th>最高分</th></tr></thead>
 <tbody>{"".join(rows)}</tbody></table></div>
 <h2>异常事件</h2>
 <p>共 {incidents["total"]} 条事件 · 已恢复 {incidents["resolved"]} 条</p>

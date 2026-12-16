@@ -359,6 +359,53 @@ class OrbitTest(unittest.TestCase):
         self.assertEqual(mission.session_id, session)
         self.assertEqual(mission.report()["samples"], 1)
 
+    def test_round_target_stops_at_home_and_archives_final_reading(self):
+        source = Simulation()
+        mission = Mission(source, "simulation",
+                          Baseline.fit([source.read() for _ in range(20)]), self.csv)
+        self.assertTrue(mission.set_round_target(mission.session_id, 1))
+        self.assertEqual(mission.snapshot()["remaining_steps"], len(mission.path))
+        for _ in mission.path:
+            self.assertTrue(mission.step())
+        state = mission.snapshot()
+        self.assertTrue(state["paused"])
+        self.assertFalse(mission.step(single=True))
+        self.assertFalse(mission.set_paused(False))
+        archived = mission.archive.read(state["session"])
+        self.assertEqual(archived["round_target"], 1)
+        self.assertEqual(archived["trace"][-1]["station"], "入口")
+        self.assertEqual(archived["target_reached_at"], state["target_reached_at"])
+        with self.assertRaises(ValueError):
+            mission.set_round_target(state["session"], 1)
+        self.assertFalse(mission.set_round_target("old-run", None))
+        self.assertTrue(mission.set_round_target(state["session"], 2))
+        self.assertEqual(mission.snapshot()["remaining_steps"], len(mission.path) - 1)
+        self.assertTrue(mission.set_paused(False))
+        for _ in mission.path[1:]:
+            self.assertTrue(mission.step())
+        self.assertEqual(mission.archive.read(state["session"])["completed_patrols"], 2)
+
+    def test_failed_target_archive_stays_paused_and_reports_sampling_failures(self):
+        class UnavailableSensor:
+            def read(self, station):
+                raise OSError("sensor offline")
+
+        baseline = Baseline.fit([(22, 47), (22.1, 47.1)])
+        mission = Mission(UnavailableSensor(), "bme280", baseline, self.csv)
+        mission.archive.directory.write_text("not a directory")
+        mission.set_round_target(mission.session_id, 1)
+        for _ in mission.path:
+            mission.step()
+        state = mission.snapshot()
+        self.assertTrue(state["paused"])
+        self.assertTrue(state["archive_error"])
+        self.assertEqual(mission.report()["samples"], 0)
+        self.assertEqual(mission.report()["failures"], len(mission.layout.stations) + 1)
+        mission.archive.directory.unlink()
+        mission.save_report(include_empty=True)
+        self.assertIsNone(mission.snapshot()["archive_error"])
+        self.assertEqual(mission.archive.read(mission.session_id)["failures"], 5)
+
     def test_http_dashboard_and_controls(self):
         script = Path(__file__).with_name("server.py")
         with subprocess.Popen(
@@ -469,6 +516,18 @@ class OrbitTest(unittest.TestCase):
                     self.assertIn("change_percentage_points", response.read().decode("utf-8-sig"))
                 with urlopen(base + "/review", timeout=3) as response:
                     self.assertIn("路线回放", response.read().decode())
+                target = json_response("/api/round-target", "POST",
+                                       {"session": restored["session"], "rounds": 1})
+                self.assertEqual(target["round_target"], 1)
+                for _ in target["path"]:
+                    final = json_response("/api/step", "POST")
+                self.assertIsNotNone(final["target_reached_at"])
+                self.assertTrue(final["paused"])
+                saved = json_response("/archive/" + final["session"] + ".json")
+                self.assertEqual(saved["completed_patrols"], 1)
+                with self.assertRaises(HTTPError) as denied:
+                    json_response("/api/resume", "POST")
+                self.assertEqual(denied.exception.code, 409)
             finally:
                 process.terminate()
 

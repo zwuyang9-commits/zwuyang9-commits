@@ -60,14 +60,19 @@ section { border:1px solid #284149; background:#122126; border-radius:18px; padd
 <button id="step" type="button" disabled>前进一步</button>
 <strong id="rounds">已完成 0 轮</strong>
 <a class="download" href="/report.html">下载报告</a>
-<a class="download" href="/api/report">JSON</a></div><div id="map" role="img" aria-label="巡检地图"></div><p id="position"></p><p id="progress"></p><p>亮绿为机器人 · 深绿为路线 · 灰色为障碍</p></section>
+<a class="download" href="/api/report">JSON</a></div><div id="map" role="img" aria-label="巡检地图"></div><p id="position"></p><p id="progress"></p>
+<form id="round-form" class="toolbar">
+<label>目标轮数 <input id="round-target" type="number" min="1" max="1000" placeholder="不限"></label>
+<button type="submit">应用目标</button>
+<button id="clear-target" type="button">清除目标</button>
+</form><p id="round-status"></p><p>亮绿为机器人 · 深绿为路线 · 灰色为障碍</p></section>
 <section><h2>站点读数</h2>
 <div class="toolbar">
 <label>站点 <select id="station"><option value="">全部</option></select></label>
 <label><input id="anomalies" type="checkbox"> 只看异常</label>
 <a class="download" href="/readings.csv">导出近期 CSV</a>
 </div>
-<p id="status" role="status"></p><div id="events"></div></section>
+<p id="status" role="status"></p><p id="sampling-quality"></p><div id="events"></div></section>
 <section id="incident-panel"><h2>异常事件</h2>
 <div class="toolbar"><strong id="incident-count">等待巡检数据</strong>
 <button id="injection" type="button" hidden></button></div>
@@ -144,15 +149,26 @@ let commandError = '';
 let revision = 0;
 let lastEvents = '';
 let lastIncidents = '';
+let lastArchiveCompletion;
 function render(data) {
   currentState = data;
   pause.textContent = data.paused ? '继续巡检' : '暂停巡检';
   updateControls();
-  text('#rounds', '已完成 ' + data.completed_patrols + ' 轮');
+  text('#rounds', '已完成 ' + data.completed_patrols +
+    (data.round_target === null ? ' 轮' : ' / ' + data.round_target + ' 轮'));
+  const completion = data.target_reached_at ? '目标已完成，报告已存档。' :
+    data.remaining_steps === null ? '' : '距目标剩余 ' + data.remaining_steps + ' 步';
+  text('#round-status', data.archive_error || completion);
   text('#threshold', '异常分数阈值 ' + data.threshold);
+  if (archiveDetails.open && data.target_reached_at &&
+      data.target_reached_at !== lastArchiveCompletion) {
+    lastArchiveCompletion = data.target_reached_at;
+    refreshArchive();
+  }
   if (mappedSession !== data.session) {
     mappedSession = data.session;
     titleField.value = data.title || '';
+    document.querySelector('#round-target').value = data.round_target ?? '';
     stationsFilter.replaceChildren(new Option('全部', ''));
     for (const name of Object.keys(data.stations)) stationsFilter.add(new Option(name, name));
     buildMap(data);
@@ -167,13 +183,17 @@ function render(data) {
   robotCell = current && map.children[current[1] * data.grid[0].length + current[0]];
   if (robotCell) robotCell.classList.add('robot');
   status.textContent = commandError || data.error || (data.events.length ? '' : '等待首个站点读数');
+  const failures = Object.entries(data.failures).filter(([, count]) => count > 0);
+  text('#sampling-quality', failures.length ? '采样失败 · ' +
+    failures.map(([station, count]) => station + ' ' + count + ' 次').join('、') : '');
   renderHistory();
   renderIncidents();
 }
 function updateControls() {
   if (!currentState) return;
-  pause.disabled = commandPending;
-  step.disabled = commandPending || !currentState.paused;
+  pause.disabled = commandPending || Boolean(currentState.target_reached_at);
+  step.disabled = commandPending || !currentState.paused || Boolean(currentState.target_reached_at);
+  document.querySelectorAll('#round-form button').forEach(button => { button.disabled = commandPending; });
   applyLayout.disabled = commandPending || !currentState.paused || editor.disabled;
   injection.disabled = commandPending;
   for (const button of activeIncidents.querySelectorAll('button')) button.disabled = commandPending;
@@ -344,6 +364,20 @@ async function control(action, body, message = status, success = '') {
     updateControls();
   }
 }
+const roundField = document.querySelector('#round-target');
+const roundForm = document.querySelector('#round-form');
+async function changeRoundTarget(rounds) {
+  if (!currentState || commandPending) return;
+  await control('round-target', {session:currentState.session, rounds}, status);
+}
+roundForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (roundField.value !== '') changeRoundTarget(Number(roundField.value));
+});
+document.querySelector('#clear-target').addEventListener('click', async () => {
+  await changeRoundTarget(null);
+  if (currentState?.round_target === null) roundField.value = '';
+});
 pause.addEventListener('click', () => control(currentState.paused ? 'resume' : 'pause'));
 step.addEventListener('click', () => control('step'));
 injection.addEventListener('click', () => {
@@ -543,7 +577,7 @@ async function loadArchive() {
     description.textContent = (report.title ? report.title + ' · ' : '') + date + ' · ' + mode;
     const details = document.createElement('small');
     details.textContent = report.completed_patrols + ' 轮 · ' + report.samples +
-      ' 条读数 · ' + report.alerts + ' 条异常';
+      ' 条读数 · ' + report.alerts + ' 条异常' + (report.target_reached_at ? ' · 目标已达成' : '');
     description.append(details);
     const links = document.createElement('div');
     for (const [extension, label] of [['html', 'HTML'], ['json', 'JSON']]) {

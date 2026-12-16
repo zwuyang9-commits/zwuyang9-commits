@@ -72,15 +72,18 @@ class Mission:
         self.started_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         self.incidents = Incidents()
         self.recent_trace = deque(maxlen=200)
-        self.metrics = {station: {"samples": 0, "alerts": 0, "max_score": None}
+        self.metrics = {station: {"samples": 0, "alerts": 0, "max_score": None, "failures": 0}
                         for station in layout.stations}
         self.index = -1
         self.completed_patrols = 0
+        self.round_target = None
+        self.target_reached_at = None
+        self.archive_error = None
         self.error = None
 
     def step(self, single=False):
         with self.lock:
-            if self.paused != single:
+            if self.paused != single or self.target_reached_at:
                 return False
             self.index = 1 if self.index == len(self.path) - 1 else self.index + 1
             if self.index == len(self.path) - 1:
@@ -88,6 +91,13 @@ class Mission:
             station = self.arrivals.get(self.index)
             if station is not None:
                 self.record(station)
+            if self.completed_patrols == self.round_target:
+                self.paused = True
+                self.target_reached_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+                try:
+                    self.save_report(include_empty=True)
+                except OSError:
+                    self.archive_error = "已达到目标轮数，自动存档失败。可在任务档案中重试。"
             return True
 
     def record(self, station):
@@ -110,6 +120,7 @@ class Mission:
             metrics["alerts"] += event["anomaly"]
             self.error = None
         except (OSError, RuntimeError, ValueError) as error:
+            self.metrics[station]["failures"] += 1
             self.error = str(error)
 
     def recent_readings(self):
@@ -120,9 +131,11 @@ class Mission:
         with self.lock:
             return dict(
                 session=self.session_id, title=self.title, started_at=self.started_at, mode=self.mode,
-                completed_patrols=self.completed_patrols,
+                completed_patrols=self.completed_patrols, round_target=self.round_target,
+                target_reached_at=self.target_reached_at,
                 samples=sum(metric["samples"] for metric in self.metrics.values()),
                 alerts=sum(metric["alerts"] for metric in self.metrics.values()),
+                failures=sum(metric["failures"] for metric in self.metrics.values()),
                 incidents=self.incidents.snapshot(), baseline=asdict(self.baseline),
                 threshold=self.threshold, last_step=self.index,
                 trace=list(self.recent_trace),
@@ -145,6 +158,7 @@ class Mission:
             report = self.report()
             if include_empty or report["samples"]:
                 self.archive.save(report)
+                self.archive_error = None
             return report["session"]
 
     def layout_config(self):
@@ -169,15 +183,42 @@ class Mission:
             self.title = title
             return True
 
+    def set_round_target(self, session, rounds):
+        with self.lock:
+            if session != self.session_id:
+                return False
+            if rounds is not None and rounds <= self.completed_patrols:
+                raise ValueError("Target must exceed the number of completed rounds")
+            self.round_target = rounds
+            self.target_reached_at = None
+            return True
+
     def set_paused(self, paused):
         with self.lock:
+            if self.target_reached_at and not paused:
+                return False
             self.paused = paused
+            return True
+
+    def remaining_steps(self):
+        if self.round_target is None:
+            return None
+        remaining = self.round_target - self.completed_patrols
+        if remaining <= 0:
+            return 0
+        steps_per_round = len(self.path) - 1
+        if self.index == steps_per_round:
+            return remaining * steps_per_round
+        return remaining * steps_per_round - self.index
 
     def snapshot(self):
         with self.lock:
             return dict(mode=self.mode, grid=self.layout.grid, stations=self.layout.stations,
                         path=self.path, index=self.index, events=list(self.history.recent),
-                        error=self.error, paused=self.paused,
+                        error=self.error, paused=self.paused, archive_error=self.archive_error,
+                        round_target=self.round_target, target_reached_at=self.target_reached_at,
+                        failures={name: metric["failures"] for name, metric in self.metrics.items()},
+                        remaining_steps=self.remaining_steps(),
                         visited=self.arrivals.get(self.index), session=self.session_id, title=self.title,
                         next_station=self.next_station(), threshold=self.threshold,
                         completed_patrols=self.completed_patrols, incidents=self.incidents.snapshot(),
@@ -203,9 +244,12 @@ def main():
     parser.add_argument("--log", type=Path, default=Path("inspection.csv"))
     parser.add_argument("--layout", type=Path, help="JSON map and ordered stations")
     parser.add_argument("--start-paused", action="store_true")
+    parser.add_argument("--rounds", type=int, help="stop and archive after 1–1000 rounds")
     parser.add_argument("--threshold", type=float, default=3.0, help="anomaly score threshold (0–50)")
     parser.add_argument("--interval", type=float, default=0.6, help="seconds per simulation step")
     args = parser.parse_args()
+    if args.rounds is not None and not 1 <= args.rounds <= 1000:
+        parser.error("--rounds must be between 1 and 1000")
     if not 0 < args.threshold <= 50:
         parser.error("--threshold must be greater than 0 and at most 50")
     if not 0.1 <= args.interval <= 5:
@@ -226,6 +270,7 @@ def main():
     try:
         mission = Mission(source, args.mode, Baseline.fit(samples), args.log, layout,
                           paused=args.start_paused, threshold=args.threshold)
+        mission.set_round_target(mission.session_id, args.rounds)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
@@ -307,7 +352,7 @@ def main():
 
         def do_POST(self):
             if self.path not in ("/api/pause", "/api/resume", "/api/step", "/api/layout",
-                                 "/api/acknowledge", "/api/injection", "/api/archive", "/api/title"):
+                                 "/api/acknowledge", "/api/injection", "/api/archive", "/api/title", "/api/round-target"):
                 self.send_error(404)
                 return
             # The dashboard sends a custom header that browser forms cannot set.
@@ -320,15 +365,16 @@ def main():
                 except OSError:
                     self.respond_json({"error": "Unable to save the report"}, status=500)
                 return
-            if self.path in ("/api/layout", "/api/acknowledge", "/api/injection", "/api/title"):
+            if self.path in ("/api/layout", "/api/acknowledge", "/api/injection", "/api/title", "/api/round-target"):
                 self.handle_json_action()
                 return
             if self.path == "/api/step":
                 if not mission.step(single=True):
                     self.send_error(409, "Pause the patrol before stepping")
                     return
-            else:
-                mission.set_paused(self.path == "/api/pause")
+            elif not mission.set_paused(self.path == "/api/pause"):
+                self.respond_json({"error": "更新或清除目标轮数后即可继续。"}, status=409)
+                return
             self.respond_json(mission.snapshot())
 
         def handle_json_action(self):
@@ -350,6 +396,14 @@ def main():
                         raise ValueError("Provide the mission session and incident ID")
                     changed = mission.acknowledge(config["session"], config["id"])
                     conflict = "This incident is no longer active"
+                elif self.path == "/api/round-target":
+                    session = config.get("session")
+                    rounds = config.get("rounds", "")
+                    if (not isinstance(session, str) or
+                            (rounds is not None and (type(rounds) is not int or not 1 <= rounds <= 1000))):
+                        raise ValueError("Provide a mission ID and a target of 1–1000 rounds, or null")
+                    changed = mission.set_round_target(session, rounds)
+                    conflict = "The active mission has changed"
                 elif self.path == "/api/title":
                     session = config.get("session")
                     title = config.get("title")

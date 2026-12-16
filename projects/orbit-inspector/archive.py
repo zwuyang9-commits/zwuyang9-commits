@@ -42,7 +42,8 @@ class Archive:
                 report = self.read(path.stem)
                 if report["session"] == path.stem:
                     reports.append(dict({field: report[field] for field in fields},
-                                        title=report.get("title", "")))
+                                        title=report.get("title", ""),
+                                        target_reached_at=report.get("target_reached_at")))
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         return sorted(reports, key=lambda item: (item["started_at"], item["session"]), reverse=True)

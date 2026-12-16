@@ -223,9 +223,10 @@ function showPlayback(data) {
 const percent = new Intl.NumberFormat('zh-CN', {style:'percent', maximumFractionDigits:1});
 function describeStation(stats) {
   if (!stats) return '未配置该站';
-  if (!stats.samples) return '0 条读数';
+  const quality = stats.failures ? ' · 采样失败 ' + stats.failures + ' 次' : '';
+  if (!stats.samples) return '0 条读数' + quality;
   return stats.alerts + ' / ' + stats.samples + ' · ' + percent.format(stats.alert_rate) +
-    ' · 峰值 ' + stats.max_score;
+    ' · 峰值 ' + stats.max_score + quality;
 }
 function showComparison(data) {
   const table = document.createElement('table');

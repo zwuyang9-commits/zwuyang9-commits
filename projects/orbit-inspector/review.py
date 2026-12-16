@@ -62,6 +62,7 @@ def station_summary(metrics):
         return None
     samples = metrics["samples"]
     return dict(samples=samples, alerts=metrics["alerts"], max_score=metrics["max_score"],
+                failures=metrics.get("failures"),
                 alert_rate=metrics["alerts"] / samples if samples else None)
 
 
@@ -91,7 +92,7 @@ def comparison_csv(comparison):
     writer.writerow(("mission_a", "mission_b", "station", "a_samples", "a_alerts",
                      "a_alert_rate_pct", "a_peak_score", "b_samples", "b_alerts",
                      "b_alert_rate_pct", "b_peak_score", "change_percentage_points",
-                     "a_x", "a_y", "b_x", "b_y"))
+                     "a_x", "a_y", "b_x", "b_y", "a_failed_samples", "b_failed_samples"))
 
     def columns(metrics):
         if metrics is None:
@@ -105,7 +106,8 @@ def comparison_csv(comparison):
         writer.writerow((comparison["first"]["session"], comparison["second"]["session"],
                          spreadsheet_text(row["name"]), *columns(row["first"]),
                          *columns(row["second"]), "" if delta is None else round(delta, 4),
-                         *(row["first_position"] or ("", "")), *(row["second_position"] or ("", ""))))
+                         *(row["first_position"] or ("", "")), *(row["second_position"] or ("", "")),
+                         *((row[key] or {}).get("failures") for key in ("first", "second"))))
     return output.getvalue().encode("utf-8-sig")
 
 

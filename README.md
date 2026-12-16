@@ -16,7 +16,7 @@ Faculty of Space Research · Lomonosov Moscow State University</p>
 
 ### [Orbit Inspector · 室内环境巡检平台](./projects/orbit-inspector)
 
-一个串联 **机器人、AI 和树莓派** 的巡检演示。机器人绕过障碍访问四个站点，采集温湿度并用基线模型标出异常。网页看板支持编辑巡检地图、单步调试、模拟异常注入、确认告警、导出巡检报告、回放历史路线和对比任务档案。
+一个串联 **机器人、AI 和树莓派** 的巡检演示。机器人绕过障碍访问四个站点，采集温湿度并用基线模型标出异常。网页看板支持编辑巡检地图、单步调试、模拟异常注入、确认告警、按轮次自动停止并存档、导出巡检报告、回放历史路线和对比任务档案。
 
 [运行指南](./projects/orbit-inspector/README.md) · [巡检与异常检测代码](./projects/orbit-inspector/mission.py)
 
