@@ -12,9 +12,12 @@ from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from archive import Archive
+from demo import make_demo
 from history import FIELDS, History, csv_snapshot
 from mission import Baseline, Layout, MAP, STATIONS, patrol, plan
 from mission_report import render_report
+from review import compare_reports, comparison_csv, route_review
 from report import summarize
 from server import Mission, Simulation
 
@@ -242,6 +245,92 @@ class OrbitTest(unittest.TestCase):
         self.assertNotIn("<b>station</b>", page)
         self.assertIn("没有异常事件", page)
 
+    def test_replay_preserves_partial_journey_and_reading_step(self):
+        source = Simulation()
+        mission = Mission(source, "simulation",
+                          Baseline.fit([source.read() for _ in range(20)]),
+                          self.csv, paused=True)
+        for _ in range(3):
+            mission.step(single=True)
+        report = mission.report()
+        replay = route_review(report)
+        self.assertEqual((replay["scope"], replay["last_step"]), ("partial", 2))
+        self.assertEqual(replay["trace"][0]["round"], 1)
+        self.assertEqual(replay["trace"][0]["step"], 0)
+        self.assertEqual(replay["trace"][0]["station"], "入口")
+        report.pop("last_step")
+        report.pop("trace")
+        legacy = route_review(report)
+        self.assertEqual(legacy["scope"], "planned")
+        self.assertEqual(legacy["last_step"], len(legacy["path"]) - 1)
+
+    def test_replay_records_arrival_at_end_of_correct_round(self):
+        source = Simulation()
+        mission = Mission(source, "simulation",
+                          Baseline.fit([source.read() for _ in range(20)]),
+                          self.csv, paused=True)
+        for _ in range(len(mission.path) + 1):
+            mission.step(single=True)
+        replay = route_review(mission.report())
+        self.assertEqual(replay["completed_patrols"], 1)
+        self.assertEqual(replay["latest_step"], 1)
+        self.assertEqual(replay["trace"][-1]["step"], len(mission.path) - 1)
+        self.assertEqual(replay["trace"][-1]["round"], 1)
+
+    def test_replay_uses_original_path_when_shortest_route_would_change(self):
+        layout = {
+            "grid": ["..", ".."],
+            "stations": [{"name": "A", "position": [0, 0]},
+                         {"name": "B", "position": [1, 0]}],
+        }
+        original = [[0, 0], [0, 1], [1, 1], [1, 0], [0, 0]]
+        report = {"layout": layout, "completed_patrols": 1,
+                  "route": {"path": original, "arrivals": [[0, "A"], [3, "B"], [4, "A"]]}}
+        self.assertEqual(route_review(report)["path"], original)
+        layout["grid"][1] = "#."
+        with self.assertRaisesRegex(ValueError, "blocked"):
+            route_review(report)
+
+    def test_compare_matches_stations_and_distinguishes_empty_from_missing(self):
+        first = {"stations": {
+            "A": {"samples": 4, "alerts": 1, "max_score": 4},
+            "B": {"samples": 0, "alerts": 0, "max_score": None},
+        }}
+        second = {"stations": {
+            "A": {"samples": 2, "alerts": 1, "max_score": 5},
+            "C": {"samples": 3, "alerts": 0, "max_score": 2},
+        }}
+        first["layout"] = {"stations": [{"name": "A", "position": [0, 0]}]}
+        second["layout"] = {"stations": [{"name": "A", "position": [1, 0]}]}
+        a, b, c = compare_reports(first, second)["stations"]
+        self.assertEqual(a["delta_percentage_points"], 25)
+        self.assertEqual(a["first_position"], [0, 0])
+        self.assertEqual(a["second_position"], [1, 0])
+        self.assertEqual(b["first"]["samples"], 0)
+        self.assertIsNone(b["second"])
+        self.assertIsNone(c["delta_percentage_points"])
+
+    def test_comparison_csv_encodes_empty_metrics_and_protects_station_names(self):
+        first = {"session": "A", "stations": {"=A1": {"samples": 5, "alerts": 1, "max_score": 4}}}
+        second = {"session": "B", "stations": {"=A1": {"samples": 0, "alerts": 0, "max_score": None}}}
+        payload = comparison_csv(compare_reports(first, second))
+        row = next(csv.DictReader(io.StringIO(payload.decode("utf-8-sig"))))
+        self.assertEqual(row["station"], "'=A1")
+        self.assertEqual(row["a_alert_rate_pct"], "20.0")
+        self.assertEqual(row["b_samples"], "0")
+        self.assertEqual(row["change_percentage_points"], "")
+
+    def test_demo_generates_two_distinct_named_missions(self):
+        log = make_demo(self.csv.with_suffix(".demo"))
+        archive = Archive(log.with_suffix(".csv.missions"))
+        calm, hot = archive.list()
+        self.assertIn("异常关闭", calm["title"])
+        self.assertIn("异常开启", hot["title"])
+        self.assertGreater(hot["alerts"], calm["alerts"])
+        self.assertTrue(route_review(archive.read(hot["session"]))["trace"])
+        with self.assertRaises(FileExistsError):
+            make_demo(log.parent)
+
     def test_archive_survives_restart_and_replaces_saved_snapshot(self):
         source = Simulation()
         baseline = Baseline.fit([source.read() for _ in range(20)])
@@ -341,22 +430,45 @@ class OrbitTest(unittest.TestCase):
                     report = json.load(response)
                 self.assertEqual((report["samples"], report["alerts"]), (2, 1))
                 self.assertEqual(report["layout"], config)
+                named = json_response("/api/title", "POST",
+                                      {"session": state["session"], "title": " 样例任务 "})
+                self.assertEqual(named["title"], "样例任务")
                 self.assertEqual(json_response("/api/archive", "POST")["session"], state["session"])
                 self.assertIn(state["session"], [item["session"] for item in json_response("/api/archive")])
                 archived = json_response("/archive/" + state["session"] + ".json")
                 self.assertEqual(archived["samples"], 2)
+                self.assertEqual(archived["title"], "样例任务")
                 with urlopen(base + "/readings.csv", timeout=3) as response:
                     self.assertIn("orbit-inspector-readings.csv", response.headers["Content-Disposition"])
                     readings = response.read().decode("utf-8-sig")
                 self.assertIn(",B,", readings)
                 with urlopen(base + "/report.html", timeout=3) as response:
                     self.assertIn("orbit-inspector-report.html", response.headers["Content-Disposition"])
-                    self.assertIn("室内环境巡检报告", response.read().decode())
+                    self.assertIn("样例任务", response.read().decode())
                 restored = json_response("/api/layout", "POST", archived["layout"])
                 self.assertNotEqual(restored["session"], state["session"])
                 self.assertTrue(restored["paused"])
                 self.assertEqual(json_response("/api/layout"), config)
                 self.assertEqual(json_response("/archive/" + state["session"] + ".json")["samples"], 2)
+                route = json_response("/archive/" + state["session"] + ".route")
+                self.assertEqual(route["trace"][-1]["station"], "B")
+                self.assertEqual(route["last_step"], 1)
+                with urlopen(base + "/archive/" + state["session"] + ".csv", timeout=3) as response:
+                    self.assertIn("-trace.csv", response.headers["Content-Disposition"])
+                    trace = list(csv.DictReader(io.StringIO(response.read().decode("utf-8-sig"))))
+                self.assertEqual([row["station"] for row in trace], ["A", "B"])
+                self.assertEqual(trace[-1]["step"], "1")
+                newer = json_response("/api/archive", "POST")["session"]
+                comparison = json_response("/api/archive/compare?first=" + state["session"] + "&second=" + newer)
+                self.assertEqual(comparison["first"]["samples"], 2)
+                self.assertEqual(comparison["second"]["samples"], 0)
+                self.assertEqual(comparison["stations"][1]["name"], "B")
+                with urlopen(base + "/api/archive/compare.csv?first=" + state["session"] +
+                             "&second=" + newer, timeout=3) as response:
+                    self.assertIn("orbit-comparison.csv", response.headers["Content-Disposition"])
+                    self.assertIn("change_percentage_points", response.read().decode("utf-8-sig"))
+                with urlopen(base + "/review", timeout=3) as response:
+                    self.assertIn("路线回放", response.read().decode())
             finally:
                 process.terminate()
 

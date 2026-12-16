@@ -23,6 +23,7 @@ def render_report(report):
             f'<td>{escape(item["opened_at"])}</td></tr>'
         )
     mode = "全模拟" if report["mode"] == "simulation" else "BME280 采集 · 模拟移动"
+    title = escape(report.get("title") or "室内环境巡检报告")
     recent = "".join(incident_rows) or '<tr><td colspan="5">没有异常事件。</td></tr>'
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -40,7 +41,7 @@ thead {{ background:#e9f2f1; }}
 @media print {{ body {{ margin:0; padding:0; }} }}
 </style>
 <body>
-<h1>室内环境巡检报告</h1>
+<h1>{title}</h1>
 <p>Orbit Inspector · {mode}</p>
 <p>任务 {escape(report["session"])} · 开始时间 {escape(report["started_at"])}</p>
 <p>完成 <strong>{report["completed_patrols"]}</strong> 轮 · 采样 <strong>{report["samples"]}</strong> 次

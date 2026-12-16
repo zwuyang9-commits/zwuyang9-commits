@@ -6,17 +6,19 @@ import sys
 import threading
 import uuid
 import time
+from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from archive import Archive
 from history import History, csv_snapshot
 from incidents import Incidents
 from mission import Baseline, DEFAULT_LAYOUT, Layout, plan
 from mission_report import render_report
+from review import compare_reports, comparison_csv, route_review, trace_csv
 
 PAGE = Path(__file__).with_name("dashboard.html")
 
@@ -66,8 +68,10 @@ class Mission:
             self.source.anomaly_station = layout.anomaly_station
             self.source.anomaly_enabled = True
         self.session_id = uuid.uuid4().hex[:12]
-        self.started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.title = ""
+        self.started_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         self.incidents = Incidents()
+        self.recent_trace = deque(maxlen=200)
         self.metrics = {station: {"samples": 0, "alerts": 0, "max_score": None}
                         for station in layout.stations}
         self.index = -1
@@ -97,6 +101,8 @@ class Mission:
                 "anomaly": score >= self.threshold, "mode": self.mode,
             }
             self.history.append(event)
+            round_number = self.completed_patrols + (self.index < len(self.path) - 1)
+            self.recent_trace.append(dict(event, step=self.index, round=round_number))
             self.incidents.observe(event)
             metrics = self.metrics[station]
             metrics["max_score"] = max(metrics["max_score"] or 0, event["score"])
@@ -113,12 +119,14 @@ class Mission:
     def report(self):
         with self.lock:
             return dict(
-                session=self.session_id, started_at=self.started_at, mode=self.mode,
+                session=self.session_id, title=self.title, started_at=self.started_at, mode=self.mode,
                 completed_patrols=self.completed_patrols,
                 samples=sum(metric["samples"] for metric in self.metrics.values()),
                 alerts=sum(metric["alerts"] for metric in self.metrics.values()),
                 incidents=self.incidents.snapshot(), baseline=asdict(self.baseline),
-                threshold=self.threshold,
+                threshold=self.threshold, last_step=self.index,
+                trace=list(self.recent_trace),
+                route={"path": self.path, "arrivals": list(self.arrivals.items())},
                 layout=self.layout.as_config(),
                 stations={name: metric.copy() for name, metric in self.metrics.items()},
             )
@@ -154,6 +162,13 @@ class Mission:
             self.source.anomaly_enabled = enabled
             return True
 
+    def set_title(self, session, title):
+        with self.lock:
+            if session != self.session_id:
+                return False
+            self.title = title
+            return True
+
     def set_paused(self, paused):
         with self.lock:
             self.paused = paused
@@ -163,7 +178,7 @@ class Mission:
             return dict(mode=self.mode, grid=self.layout.grid, stations=self.layout.stations,
                         path=self.path, index=self.index, events=list(self.history.recent),
                         error=self.error, paused=self.paused,
-                        visited=self.arrivals.get(self.index), session=self.session_id,
+                        visited=self.arrivals.get(self.index), session=self.session_id, title=self.title,
                         next_station=self.next_station(), threshold=self.threshold,
                         completed_patrols=self.completed_patrols, incidents=self.incidents.snapshot(),
                         injection=self.injection_state())
@@ -216,7 +231,8 @@ def main():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
+            path = url.path
             if path == "/":
                 payload, kind = PAGE.read_bytes(), "text/html; charset=utf-8"
             elif path == "/api/mission":
@@ -236,12 +252,42 @@ def main():
             elif path == "/api/archive":
                 self.respond_json(mission.archive.list())
                 return
+            elif path == "/review":
+                self.respond(PAGE.with_name("review.html").read_bytes(), "text/html; charset=utf-8")
+                return
+            elif path in ("/api/archive/compare", "/api/archive/compare.csv"):
+                query = parse_qs(url.query)
+                try:
+                    first, second = query["first"], query["second"]
+                    if len(first) != 1 or len(second) != 1 or first == second:
+                        raise ValueError("Choose two different missions")
+                    comparison = compare_reports(mission.archive.read(first[0]),
+                                                 mission.archive.read(second[0]))
+                    if path.endswith(".csv"):
+                        self.respond(comparison_csv(comparison), "text/csv; charset=utf-8",
+                                     download="orbit-comparison.csv")
+                    else:
+                        self.respond_json(comparison)
+                except FileNotFoundError:
+                    self.send_error(404)
+                except OSError:
+                    self.send_error(500)
+                except (ValueError, KeyError, TypeError):
+                    self.send_error(400)
+                return
             elif path.startswith("/archive/"):
                 session, _, extension = path.removeprefix("/archive/").partition(".")
                 try:
                     report = mission.archive.read(session)
                     if extension == "json":
                         self.respond_json(report, download=f"orbit-{session}.json")
+                        return
+                    if extension == "csv":
+                        self.respond(trace_csv(report.get("trace", [])), "text/csv; charset=utf-8",
+                                     download=f"orbit-{session}-trace.csv")
+                        return
+                    if extension == "route":
+                        self.respond_json(route_review(report))
                         return
                     if extension == "html":
                         self.respond(render_report(report).encode(), "text/html; charset=utf-8",
@@ -261,7 +307,7 @@ def main():
 
         def do_POST(self):
             if self.path not in ("/api/pause", "/api/resume", "/api/step", "/api/layout",
-                                 "/api/acknowledge", "/api/injection", "/api/archive"):
+                                 "/api/acknowledge", "/api/injection", "/api/archive", "/api/title"):
                 self.send_error(404)
                 return
             # The dashboard sends a custom header that browser forms cannot set.
@@ -274,7 +320,7 @@ def main():
                 except OSError:
                     self.respond_json({"error": "Unable to save the report"}, status=500)
                 return
-            if self.path in ("/api/layout", "/api/acknowledge", "/api/injection"):
+            if self.path in ("/api/layout", "/api/acknowledge", "/api/injection", "/api/title"):
                 self.handle_json_action()
                 return
             if self.path == "/api/step":
@@ -304,6 +350,14 @@ def main():
                         raise ValueError("Provide the mission session and incident ID")
                     changed = mission.acknowledge(config["session"], config["id"])
                     conflict = "This incident is no longer active"
+                elif self.path == "/api/title":
+                    session = config.get("session")
+                    title = config.get("title")
+                    if (not isinstance(session, str) or not isinstance(title, str)
+                            or len(title.strip()) > 60 or (title.strip() and not title.strip().isprintable())):
+                        raise ValueError("Provide a mission ID and a title of at most 60 characters")
+                    changed = mission.set_title(session, title.strip())
+                    conflict = "The active mission has changed"
                 else:
                     if type(config.get("enabled")) is not bool:
                         raise ValueError("Provide enabled as true or false")

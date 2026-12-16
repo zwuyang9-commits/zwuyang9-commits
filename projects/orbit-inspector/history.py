@@ -31,16 +31,19 @@ def iter_readings(file):
 
 
 
+def spreadsheet_text(value):
+    if value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
 def csv_snapshot(records):
     """Export a bounded readout with spreadsheet-safe station names."""
     output = io.StringIO(newline="")
     writer = csv.DictWriter(output, fieldnames=FIELDS)
     writer.writeheader()
     for record in records:
-        name = record["station"]
-        if name.lstrip().startswith(("=", "+", "-", "@")):
-            name = "'" + name
-        writer.writerow(dict(record, station=name))
+        writer.writerow(dict(record, station=spreadsheet_text(record["station"])))
     return output.getvalue().encode("utf-8-sig")
 
 

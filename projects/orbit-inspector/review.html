@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务复盘 · Orbit Inspector</title>
+<style>
+:root { color-scheme:dark; background:#0b1417; color:#e7f2ef; font:16px/1.5 system-ui,sans-serif; }
+body { margin:32px auto; max-width:980px; padding:0 20px; }
+a { color:#9fe1ce; }
+h1 { margin:.6em 0; font-size:clamp(2rem,4vw,3rem); }
+section { border:1px solid #284149; background:#122126; border-radius:16px; padding:20px; }
+.controls { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+button,select { color:inherit; background:#17343b; border:1px solid #426269; border-radius:8px;
+  padding:8px 12px; font:inherit; }
+button { cursor:pointer; }
+button:disabled { opacity:.55; cursor:default; }
+#route { display:grid; grid-template-columns:repeat(var(--columns), minmax(0, 1fr));
+  max-width:620px; gap:3px; margin:16px 0; }
+.cell { aspect-ratio:1; background:#21363c; border-radius:4px; display:grid; place-items:center; }
+.wall { background:#43575e; }
+.route { background:#28615a; }
+.station { outline:1px solid #94b5ac; outline-offset:-1px; }
+.robot { background:#a7f5d6; color:#12332f; }
+input[type=number] { width:5em; font:inherit; }
+input[type=range] { width:min(240px,100%); accent-color:#87d8bd; }
+#table { overflow:auto; }
+table { width:100%; min-width:630px; border-collapse:collapse; text-align:left; }
+th,td { border-bottom:1px solid #375159; padding:12px; }
+thead { background:#18333a; }
+p,small { color:#abc3be; }
+#samples { list-style:none; padding:0; max-height:220px; overflow:auto; }
+#samples li { margin:6px 0; }
+#samples button { width:100%; text-align:left; }
+#samples .anomalous { border-color:#be7650; }
+#samples [aria-current=true] { border-color:#9fe1ce; }
+#summary { margin-bottom:8px; }
+.delta-increase { color:#ffb685; }
+.delta-decrease { color:#9fe1ce; }
+[role=status] { min-height:1.5em; }
+[hidden] { display:none !important; }
+</style>
+<a href="/">← 返回巡检看板</a>
+<h1>任务复盘</h1>
+<p id="message" role="status">正在读取任务档案。</p>
+<section id="playback" hidden>
+<h2>路线回放</h2>
+<p id="scope"></p>
+<div id="route" role="img" aria-label="巡检路线图"></div>
+<div class="controls">
+<label id="round-picker">轮次 <input id="round" type="number" min="1" value="1"></label>
+<button id="play" type="button">播放</button>
+<button id="previous" type="button">上一步</button>
+<button id="next" type="button">下一步</button>
+<label>速度 <select id="speed"><option value="700">0.5×</option><option value="350" selected>1×</option><option value="175">2×</option></select></label>
+<label>步数 <input id="seek" type="range" min="0" value="0"></label>
+</div>
+<label>跳到站点 <select id="jump"></select></label>
+<p id="location"></p>
+<p id="reading"></p>
+<details id="sample-details">
+<summary>本轮采样时间线</summary>
+<a id="export-trace" hidden>下载已归档的采样 CSV</a>
+<ol id="samples"></ol>
+</details>
+</section>
+<section id="comparison" hidden>
+<h2>报告对比</h2>
+<form id="selection" class="controls">
+<label>任务 A <select id="first" name="first" required></select></label>
+<label>任务 B <select id="second" name="second" required></select></label>
+<button>对比</button>
+</form>
+<p id="summary"></p>
+<div id="comparison-tools" class="controls" hidden>
+<label><input id="changed-only" type="checkbox"> 只看异常率变化的站点</label>
+<label>顺序 <select id="comparison-sort"><option value="route">任务 A 的站点顺序</option><option value="change">变化幅度优先</option></select></label>
+</div>
+<a id="export" hidden>下载对比 CSV</a>
+<div id="table"></div>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+async function get(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(String(response.status));
+  return response.json();
+}
+function showPlayback(data) {
+  $('playback').hidden = false;
+  if (data.title) document.querySelector('h1').textContent = data.title;
+
+  const map = $('route');
+  const width = data.grid[0].length;
+  map.style.setProperty('--columns', width);
+  const journey = new Set(data.path.map(String));
+  const stations = new Map(Object.entries(data.stations).map(([name, point]) => [String(point), name]));
+  const cells = data.grid.flatMap((row, y) => Array.from(row, (char, x) => {
+    const cell = document.createElement('span');
+    const key = String([x, y]);
+    cell.className = 'cell';
+    if (char === '#') cell.classList.add('wall');
+    if (journey.has(key)) cell.classList.add('route');
+    if (stations.has(key)) {
+      cell.classList.add('station');
+      cell.title = stations.get(key);
+      cell.textContent = stations.get(key)[0];
+    }
+    return cell;
+  }));
+  map.replaceChildren(...cells);
+  let frame = 0;
+  let marker;
+  let timer;
+  const end = data.path.length - 1;
+  const hasPartial = data.latest_step >= 0 && data.latest_step < end;
+  const totalRounds = Math.max(1, data.completed_patrols + Number(hasPartial));
+  let selectedRound = totalRounds;
+  let max = data.last_step;
+  $('round-picker').hidden = totalRounds < 2;
+  $('round').max = totalRounds;
+  $('round').value = totalRounds;
+  const trace = new Map(data.trace.map(event => [event.round + ':' + event.step, event]));
+  function stop() {
+    clearInterval(timer);
+    timer = undefined;
+    $('play').textContent = '播放';
+  }
+  function show(index) {
+    frame = Math.max(0, Math.min(index, max));
+    $('seek').max = Math.max(0, max);
+    $('seek').disabled = max <= 0;
+    $('seek').value = frame;
+    $('jump').value = data.arrivals[frame] && max >= 0 ? String(frame) : '';
+    $('previous').disabled = frame === 0;
+    $('next').disabled = frame >= max;
+    $('play').disabled = max <= 0;
+    if (marker) marker.classList.remove('robot');
+    for (const button of $('samples').querySelectorAll('button')) {
+      button.setAttribute('aria-current', String(Number(button.dataset.step) === frame));
+    }
+    if (max < 0) {
+      $('location').textContent = '任务尚未出发。';
+      $('reading').textContent = '';
+      return;
+    }
+    const [x,y] = data.path[frame];
+    marker = cells[y * width + x];
+    marker.classList.add('robot');
+    $('location').textContent = frame + ' / ' + max + ' 步 · (' + x + ', ' + y + ')' +
+      (data.arrivals[frame] ? ' · ' + data.arrivals[frame] : '');
+    const reading = trace.get(selectedRound + ':' + frame);
+    $('reading').textContent = reading ?
+      new Date(reading.time).toLocaleTimeString() + ' · ' + reading.temperature + ' °C · ' +
+      reading.humidity + '% RH · 分数 ' + reading.score + (reading.anomaly ? ' · 异常' : '') :
+      data.arrivals[frame] ? '此帧没有归档读数。' : '';
+  }
+  function start() {
+    if (frame === max) show(0);
+    $('play').textContent = '暂停';
+    timer = setInterval(() => {
+      show(frame + 1);
+      if (frame === max) stop();
+    }, Number($('speed').value));
+  }
+  $('play').onclick = () => timer === undefined ? start() : stop();
+  $('speed').onchange = () => {
+    if (timer !== undefined) {
+      stop();
+      start();
+    }
+  };
+  $('previous').onclick = () => { stop(); show(frame - 1); };
+  $('next').onclick = () => { stop(); show(frame + 1); };
+  $('seek').oninput = () => { stop(); show(Number($('seek').value)); };
+  function updateTimeline() {
+    const readings = data.trace.filter(event => event.round === selectedRound);
+    const entries = readings.map(event => {
+      const row = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.step = event.step;
+      if (event.anomaly) button.classList.add('anomalous');
+      button.textContent = event.step + ' 步 · ' + event.station + ' · ' +
+        (event.anomaly ? '异常' : '正常') + ' · 分数 ' + event.score;
+      button.onclick = () => { stop(); show(event.step); };
+      row.append(button);
+      return row;
+    });
+    if (!entries.length) {
+      const empty = document.createElement('li');
+      empty.textContent = '此轮没有归档读数。';
+      entries.push(empty);
+    }
+    $('samples').replaceChildren(...entries);
+  }
+  function selectRound() {
+    stop();
+    selectedRound = Math.max(1, Math.min(totalRounds, Math.trunc(Number($('round').value)) || 1));
+    $('round').value = selectedRound;
+    max = selectedRound <= data.completed_patrols ? end :
+      data.scope === 'planned' ? data.last_step : data.latest_step;
+    const summary = data.scope === 'planned' ? '按档案地图重建的计划路线' :
+      selectedRound <= data.completed_patrols ? '已完成的路线' : '未完成的路线';
+    $('scope').textContent = summary + ' · 完成轮次 ' + data.completed_patrols;
+    const stops = Object.entries(data.arrivals)
+      .filter(([step]) => Number(step) <= max)
+      .map(([step, name]) => new Option(name + ' · 第 ' + step + ' 步', step));
+    $('jump').replaceChildren(new Option('选择站点', ''), ...stops);
+    $('jump').disabled = stops.length < 2;
+    updateTimeline();
+    show(0);
+  }
+  $('jump').onchange = () => {
+    if ($('jump').value !== '') {
+      stop();
+      show(Number($('jump').value));
+    }
+  };
+  $('round').onchange = selectRound;
+  selectRound();
+}
+
+const percent = new Intl.NumberFormat('zh-CN', {style:'percent', maximumFractionDigits:1});
+function describeStation(stats) {
+  if (!stats) return '未配置该站';
+  if (!stats.samples) return '0 条读数';
+  return stats.alerts + ' / ' + stats.samples + ' · ' + percent.format(stats.alert_rate) +
+    ' · 峰值 ' + stats.max_score;
+}
+function showComparison(data) {
+  const table = document.createElement('table');
+  const head = table.createTHead().insertRow();
+  for (const label of ['站点', '任务 A · 异常 / 读数', '任务 B · 异常 / 读数', '异常率变化 B − A']) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = label;
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  const rows = data.stations.filter(item => !$('changed-only').checked ||
+    (item.delta_percentage_points !== null && Math.abs(item.delta_percentage_points) > 1e-8));
+  if ($('comparison-sort').value === 'change') {
+    rows.sort((a,b) => Math.abs(b.delta_percentage_points ?? 0) - Math.abs(a.delta_percentage_points ?? 0));
+  }
+  for (const item of rows) {
+    const row = body.insertRow();
+    const station = document.createElement('th');
+    station.scope = 'row';
+    station.textContent = item.name;
+    if (item.first_position && item.second_position &&
+        String(item.first_position) !== String(item.second_position)) {
+      const location = document.createElement('small');
+      location.textContent = '(' + item.first_position.join(', ') + ') → (' +
+        item.second_position.join(', ') + ')';
+      station.append(document.createElement('br'), location);
+    }
+    row.append(station);
+    row.insertCell().textContent = describeStation(item.first);
+    row.insertCell().textContent = describeStation(item.second);
+    const delta = item.delta_percentage_points;
+    const difference = row.insertCell();
+    difference.textContent = delta === null ? '—' :
+      (delta > 0 ? '+' : '') + delta.toFixed(1) + ' 个百分点';
+    if (delta > 0) difference.className = 'delta-increase';
+    if (delta < 0) difference.className = 'delta-decrease';
+  }
+  $('table').replaceChildren(table);
+  if (!rows.length) $('table').textContent = '没有满足筛选条件的站点。';
+  const mode = report => report.mode === 'simulation' ? '全模拟' : 'BME280 采集';
+  const describe = report => mode(report) + '、' + report.samples + ' 条读数、阈值 ' + (report.threshold ?? '—');
+  $('summary').textContent = 'A · ' + describe(data.first) + '。B · ' + describe(data.second) +
+    '。对比按站点名称配对。';
+}
+async function initialize() {
+  const query = new URLSearchParams(location.search);
+  const session = query.get('session');
+  if (session) {
+    try {
+      const archive = '/archive/' + encodeURIComponent(session);
+      const data = await get(archive + '.route');
+      showPlayback(data);
+      $('export-trace').href = archive + '.csv';
+      $('export-trace').hidden = !data.trace.length;
+      $('message').textContent = '';
+    } catch {
+      $('message').textContent = '该档案没有可回放的路线。';
+    }
+    return;
+  }
+  $('comparison').hidden = false;
+  try {
+    const reports = await get('/api/archive');
+    if (reports.length < 2) {
+      $('message').textContent = '请先保存至少两个任务档案。';
+      $('selection').style.display = 'none';
+      return;
+    }
+    for (const id of ['first', 'second']) {
+      $(id).replaceChildren(...reports.map(report => new Option(
+        (report.title ? report.title + ' · ' : '') + new Date(report.started_at).toLocaleString() + ' · ' + report.session, report.session
+      )));
+    }
+    $('first').selectedIndex = 1;
+    let request = 0;
+    let activeComparison;
+    for (const id of ['changed-only', 'comparison-sort']) {
+      $(id).onchange = () => { if (activeComparison) showComparison(activeComparison); };
+    }
+    const run = async () => {
+      const started = ++request;
+      const first = $('first').value;
+      const second = $('second').value;
+      $('table').replaceChildren();
+      $('summary').textContent = '';
+      activeComparison = undefined;
+      $('export').hidden = true;
+      $('comparison-tools').hidden = true;
+      if (first === second) {
+        $('message').textContent = '请选择两个不同的任务。';
+        return;
+      }
+      $('message').textContent = '正在对比报告。';
+      const params = new URLSearchParams({first, second});
+      const data = await get('/api/archive/compare?' + params);
+      if (started !== request) return;
+      activeComparison = data;
+      showComparison(data);
+      $('comparison-tools').hidden = false;
+      $('export').href = '/api/archive/compare.csv?' + params;
+      $('export').hidden = false;
+      $('message').textContent = '';
+    };
+    $('selection').onsubmit = async event => {
+      event.preventDefault();
+      try { await run(); } catch { $('message').textContent = '无法读取所选报告。'; }
+    };
+    await run();
+  } catch {
+    $('message').textContent = '无法读取任务档案。';
+  }
+}
+initialize();
+</script>
+</html>

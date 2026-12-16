@@ -101,8 +101,13 @@ section { border:1px solid #284149; background:#122126; border-radius:18px; padd
 <section id="archive-panel">
 <details id="archive-details"><summary>任务档案</summary>
 <div class="toolbar">
+<form id="mission-title-form" class="toolbar">
+<label>任务名称 <input id="mission-title" maxlength="60" placeholder="输入名称"></label>
+<button type="submit">更新名称</button>
+</form>
 <button id="save-archive" type="button">保存当前报告</button>
 <button id="refresh-archive" type="button">刷新档案</button>
+<a class="download" href="/review">对比任务</a>
 </div>
 <p id="archive-status" role="status"></p>
 <div id="archive-list"></div>
@@ -147,6 +152,7 @@ function render(data) {
   text('#threshold', '异常分数阈值 ' + data.threshold);
   if (mappedSession !== data.session) {
     mappedSession = data.session;
+    titleField.value = data.title || '';
     stationsFilter.replaceChildren(new Option('全部', ''));
     for (const name of Object.keys(data.stations)) stationsFilter.add(new Option(name, name));
     buildMap(data);
@@ -498,6 +504,7 @@ applyLayout.addEventListener('click', async () => {
 const archiveDetails = document.querySelector('#archive-details');
 const archiveStatus = document.querySelector('#archive-status');
 const archiveList = document.querySelector('#archive-list');
+const titleField = document.querySelector('#mission-title');
 const saveArchive = document.querySelector('#save-archive');
 
 async function restoreArchivedLayout(session, button) {
@@ -533,7 +540,7 @@ async function loadArchive() {
     const description = document.createElement('div');
     const date = new Date(report.started_at).toLocaleString();
     const mode = report.mode === 'simulation' ? '全模拟' : 'BME280 采集';
-    description.textContent = date + ' · ' + mode;
+    description.textContent = (report.title ? report.title + ' · ' : '') + date + ' · ' + mode;
     const details = document.createElement('small');
     details.textContent = report.completed_patrols + ' 轮 · ' + report.samples +
       ' 条读数 · ' + report.alerts + ' 条异常';
@@ -550,7 +557,11 @@ async function loadArchive() {
     restore.type = 'button';
     restore.textContent = '载入地图';
     restore.addEventListener('click', () => restoreArchivedLayout(report.session, restore));
-    links.append(restore);
+    const replay = document.createElement('a');
+    replay.className = 'download';
+    replay.href = '/review?session=' + encodeURIComponent(report.session);
+    replay.textContent = '路线回放';
+    links.append(replay, ' ', restore);
     row.append(description, links);
     return row;
   }));
@@ -566,7 +577,17 @@ async function refreshArchive() {
   }
 }
 archiveDetails.addEventListener('toggle', () => {
-  if (archiveDetails.open) refreshArchive();
+  if (archiveDetails.open) {
+    titleField.value = currentState?.title || '';
+    refreshArchive();
+  }
+});
+document.querySelector('#mission-title-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (currentState) {
+    control('title', {session:currentState.session, title:titleField.value},
+      archiveStatus, '当前任务名称已更新。');
+  }
 });
 document.querySelector('#refresh-archive').addEventListener('click', refreshArchive);
 saveArchive.addEventListener('click', async () => {
