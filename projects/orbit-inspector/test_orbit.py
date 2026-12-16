@@ -352,6 +352,11 @@ class OrbitTest(unittest.TestCase):
                 with urlopen(base + "/report.html", timeout=3) as response:
                     self.assertIn("orbit-inspector-report.html", response.headers["Content-Disposition"])
                     self.assertIn("室内环境巡检报告", response.read().decode())
+                restored = json_response("/api/layout", "POST", archived["layout"])
+                self.assertNotEqual(restored["session"], state["session"])
+                self.assertTrue(restored["paused"])
+                self.assertEqual(json_response("/api/layout"), config)
+                self.assertEqual(json_response("/archive/" + state["session"] + ".json")["samples"], 2)
             finally:
                 process.terminate()
 

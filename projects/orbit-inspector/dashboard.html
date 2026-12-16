@@ -500,6 +500,29 @@ const archiveStatus = document.querySelector('#archive-status');
 const archiveList = document.querySelector('#archive-list');
 const saveArchive = document.querySelector('#save-archive');
 
+async function restoreArchivedLayout(session, button) {
+  button.disabled = true;
+  try {
+    const response = await fetch('/archive/' + encodeURIComponent(session) + '.json');
+    if (!response.ok) throw new Error();
+    const report = await response.json();
+    if (!report.layout) {
+      archiveStatus.textContent = '此报告没有保存地图。';
+      return;
+    }
+    editorRevision++;
+    showLayout(report.layout);
+    layoutDetails.open = true;
+    layoutMessage.textContent = '已加载档案地图。暂停后点击「应用地图」开始新任务。';
+    layoutDetails.querySelector('summary').focus();
+    layoutDetails.scrollIntoView({block:'start'});
+  } catch {
+    archiveStatus.textContent = '无法从档案读取地图。';
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function loadArchive() {
   const response = await fetch('/api/archive');
   if (!response.ok) throw new Error();
@@ -523,6 +546,11 @@ async function loadArchive() {
       link.textContent = label;
       links.append(link, ' ');
     }
+    const restore = document.createElement('button');
+    restore.type = 'button';
+    restore.textContent = '载入地图';
+    restore.addEventListener('click', () => restoreArchivedLayout(report.session, restore));
+    links.append(restore);
     row.append(description, links);
     return row;
   }));

@@ -31,7 +31,7 @@ python3 server.py --layout workshop-layout.json --start-paused --log workshop.cs
 
 可用 `--interval 0.3` 加快仿真步进，或用 `--threshold 4` 调整异常分数阈值。
 
-应用地图后，路线、轮次和事件重新开始。换图或按 Ctrl+C 正常退出时，自动归档已有采样的任务。展开「任务档案」可查看、下载旧报告，也可以手动保存当前报告。归档目录与 CSV 相邻，例如 `inspection.csv.missions`。看板上的 CSV 历史读数会继续保留。
+应用地图后，路线、轮次和事件重新开始。换图或按 Ctrl+C 正常退出时，自动归档已有采样的任务。展开「任务档案」可查看、下载旧报告，也可以手动保存当前报告。点旧任务旁的「载入地图」可将地图与站点载入编辑器，确认后再应用。归档目录与 CSV 相邻，例如 `inspection.csv.missions`。看板上的 CSV 历史读数会继续保留。
 
 ## 采集与离线分析
 
